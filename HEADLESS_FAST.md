@@ -1,39 +1,74 @@
-# HEADLESS_FAST — High-Throughput Headless Recoil Engine
+# recoil-headless-fast
 
-This branch layers optional, compile-time guarded (`#ifdef HEADLESS_FAST`, `#ifdef HEADLESS_FAST_LUAJIT`) throughput optimizations on top of Recoil `macos/release-2026.09.03` (`70e7a47`) for fast RTS reinforcement learning and AI evaluation (tested with Zero-K on Apple Silicon ARM64).
+**A faster headless Recoil engine for training RTS bots: about 2× faster per game, about 5× more games per hour when you run several in parallel, and episode resets in 0.3 s instead of 5.5 s.**
 
-All **Tier-2** simulation optimizations preserve **100% bit-exact gameplay equivalence** against the Tier-1 baseline (verified by SHA-256 trajectory hashing on `TitanDuel_V3:9600` and `Onyx Cauldron 2.2.2:6000`).
+Built on Recoil `macos/release-2026.09.03` and tested with Zero-K on an Apple M3 Pro. The gameplay is unchanged. The final optimization stage was checked tick by tick against the previous engine (see "Is it still the same game?").
 
----
+## Why it exists
 
-## Base `spring-headless` vs `recoil-headless-fast`
+Reinforcement learning on an RTS needs thousands of games. The stock `spring-headless` is built for correctness and online multiplayer, so it spends time on things a training run doesn't need: cosmetic effects, cross-platform floating point, several threads per game, and a full reboot of the game on every episode. This fork removes that overhead and keeps the gameplay.
 
-### Cumulative Speedup vs Stock `spring-headless` (Apple M3 Pro, Zero-K)
+## What you get
 
-| Metric | Stock `spring-headless` | `recoil-headless-fast` | Speedup |
+| | Stock `spring-headless` | `recoil-headless-fast` | Gain |
 | --- | :---: | :---: | :---: |
-| **Episode reset latency** (`TitanDuel_V3`) | `5,472 ms` cold | **`307 ms`** (`ForkServer` CoW; `~2.3s` cold) | **`17.9×` faster** |
-| **5-min rollout (`9k` f, 5 Hz IPC, 1w)** | `2,877` (`spd=100`) / `5,969` (`spd=10000`) SimFPS | `11,347` SimFPS *(Stage 1+2, before ThinLTO/LuaJIT/Tier-2)* | **`1.9×–3.9×`** |
-| **5-min rollout (`9k` f, 5 Hz IPC, 4w / 8w)** | `2,831` AggFPS (4w, `spd=10000`) | `12,385` AggFPS (4w) / `20,921` AggFPS (8w, `697×` RT) | **`4.4×` (4w)** |
-| **Full combat (`CircuitAINormal` vs `CircuitAINormal`, 1w / 4w)** | `1,943` eff-FPS (1w, 6T) / `1,529` AggFPS (4w, 1T) | `2,884` eff-FPS (1w) / `7,680` AggFPS (4w) / `10,650` (6w, `355×` RT) *(Stage 1)* | **`1.48×` (1w) / `5.0×` (4w)** |
+| Time to start a new episode | 5.5 s | **0.3 s** | **18× faster** |
+| One game, full combat (sim frames/sec) | 1,943 | 2,884 after step 1, roughly double stock after all steps | **~2×** |
+| 4 games in parallel (total sim frames/sec) | 1,529 | 7,680 after step 1, higher after later steps | **5×+** |
+| 8 games in parallel, 5-minute episodes | not measured | 20,921 (697× real time) | |
 
-Incremental gains layered on top of Stage 1+2 (each measured in paired A/B rounds):
-- **Apple Clang `-flto=thin` + LLVM PGO** (replacing GCC-16 without LTO): **`+13.5%`** (5 Hz RL rollout) to **`+38.6%`** (pure sim).
-- **LuaJIT 2.1 ARM64 interpreter (`JIT=0`) + cosmetic stripping** (replacing Lua 5.1): **`+7.7%–9.2%`** CPU FPS.
-- **Tier-2 bit-exact C++ sim patches:** **`+9.0%` CPU / `+13.6%` wall FPS** on SelfPlay (`18k` exact replay) and **`+12.8%` CPU / `+19.7%` wall FPS** on CircuitAI-fast vs CircuitAI-fast (`24k`).
+The parallel rows are where the stock engine hurts most: it starts several threads per game, and they fight each other when you run many games at once.
 
-Overall: **`~2–2.5×` single-worker sim**, **`~4–5×+` multi-worker aggregate throughput**, and **`17.9×` faster episode resets** vs stock `spring-headless`.
+## Where the speed comes from
 
-### What Actually Differs
+Each step was measured on its own against the step before it.
 
-| Area | Base `spring-headless` | `recoil-headless-fast` |
+| Step | What it does | Measured gain |
+| --- | --- | :---: |
+| 1. One thread per game | Games stop competing for cores, so N games scale to N cores | 1.5× (1 game), 5× (4 games) |
+| 2. Fork server | New episodes are `fork()`ed from a warm process instead of rebooting the game | 18× faster resets |
+| 3. Clang ThinLTO + profile-guided optimization | Better compiled code than the old GCC build | +14% to +39% |
+| 4. LuaJIT 2.1 (interpreter mode) and trimmed cosmetic scripts | Faster Lua, and skips scripts that only draw effects | +8% to +9% |
+| 5. Bit-exact C++ optimizations | Faster line-of-sight, pathfinding grid updates, unit animation and rules lookups | +9% to +13% (one game), +13% to +20% (AI vs AI) |
+
+## Is it still the same game?
+
+For step 5, yes, and it was checked. I replayed an identical recorded game on the old and new engine and hashed every unit's id, position and health plus both economies every 300 frames (10 seconds of game time). The hashes matched on both maps tested:
+
+| Map | Length checked | Result |
 | --- | --- | --- |
-| **Threading model** | Spawns multi-thread `ThreadPool` workers per instance (heavy contention at 4+ parallel RL workers). | Strictly single-threaded per instance (`WorkerThreadCount=1` / `ThreadPool::SetThreadCount(0)`) so N workers scale cleanly across N cores. |
-| **Episode resets** | Cold-boots map, game, Lua, and unit defs every episode (`~5.5s`). | Optional POSIX `fork()` CoW `ForkServer` (`SPRING_FORK_SERVER_DIR`, `~307 ms` reset; `fork()` itself `~3 ms`). |
-| **Lua runtime** | Embedded Lua 5.1 with `SyncedPairs`/`SyncedNext` C wrapper and 6 seq_cst atomics per alloc. | LuaJIT 2.1 ARM64 DynASM interpreter (`JIT=0`), native `pairs`/`next`, single relaxed atomic accounting. |
-| **Math & compiler** | Software `streflop`, `-ffp-contract=off`, `-frounding-math` for cross-platform MP sync. | Hardware `std::` math (`patches/streflop_headless_fast.patch`), `-mcpu=native -ffp-contract=fast`, `SYNCCHECK=OFF`, Apple Clang `-flto=thin` + PGO *(not for cross-platform online MP; bit-exact locally)*. |
-| **Headless & cosmetic work** | Still runs dummy GL/sound/explosion-gen/decals/cosmetic Lua gadgets. | Skips dummy rendering/sound/explosion-gen/LOD and verified-safe cosmetic/telemetry gadgets (`HEADLESS_FAST_STRIP_COSMETICS=1`, preserving all gameplay gadgets). |
-| **C++ sim hot paths (Tier-2)** | Stock `NodeLayer`, `LosHandler`, `LosMap`, `TickAllAnims`, `LocalModelPiece`, `LuaRulesParams`, `dynamic_cast` shield check. | 64-bit `NodeLayer` row bitmasks + `FillRectSpeedMods`, template-specialized `UpdateUnitsFast<TYPE>` + `RaycastPrecalc` + 8-byte RLE scan, sorted `TickAllAnims` + `switch` dispatch, lazy `modelSpaceMat`, interned SoA `FastParams`, `weaponDef->isShield`. |
+| TitanDuel_V3 (45 vs 40 units fighting) | 9,600 frames (5.3 min) | identical |
+| Onyx Cauldron 2.2.2 (26 vs 25 units fighting) | 6,000 frames (3.3 min) | identical |
+
+An 18,000-frame game also ran with no crashes and no Lua errors, and the AZKI integration tests (9 of 9) pass on it.
+
+Caveats, so you can judge for yourself:
+- Steps 1 to 4 were validated by running full games, not by the hash test, which came later.
+- The stock engine is not perfectly repeatable late in a game (rare differences showed up after about 9,900 frames), so the hash check covers the first minutes of combat, not the whole game.
+- The fork turns off sync checking and uses hardware math, so **it is for local training and evaluation, not for online multiplayer.**
+- Speed numbers come from one machine (M3 Pro) with other jobs running in the background, so expect about ±10% noise.
+
+## A result worth knowing: LuaJIT's JIT is slower here
+
+LuaJIT's trace compiler (`HEADLESS_FAST_LUAJIT_JIT=1`) was about **15% slower** than its plain interpreter on Zero-K, even after removing the obvious blockers. Zero-K's Lua calls into the engine constantly, which keeps knocking the compiled traces out. The default is therefore `0` (interpreter). If you try LuaJIT on your own game, measure it first.
+
+## Useful beyond training bots?
+
+Several patches are not specific to headless use and could help normal games and AIs too: the line-of-sight loop, the pathfinding grid update, unit animation ticking, and removing a `dynamic_cast` in the AI shield callback. They are listed below as upstreamable. Anything involving threads, the fork server, cosmetic scripts or hardware math is for local training only.
+
+## What's different from stock
+
+| Area | Stock | This fork |
+| --- | --- | --- |
+| Threads | Several per game | One per game |
+| Episode reset | Full reboot | `fork()` from a warm server |
+| Lua | Lua 5.1 | LuaJIT 2.1, interpreter mode |
+| Floating point | Software math for cross-platform sync | Hardware math (local only) |
+| Compiler | GCC, no LTO | Clang ThinLTO + PGO |
+| Cosmetic scripts | All run | Skipped when they don't affect gameplay |
+| Sim hot paths | Stock | Faster line-of-sight, pathing grid, unit animation, rules params |
+
+Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
 
 ---
 

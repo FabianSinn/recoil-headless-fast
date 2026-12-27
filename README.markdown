@@ -1,3 +1,5 @@
+> **This is `recoil-headless-fast`, a fork for fast headless RTS bot training (about 2x faster per game, 5x+ more games in parallel, 18x faster episode resets). Start with [HEADLESS_FAST.md](HEADLESS_FAST.md).**
+
 # Recoil is an open source real time strategy game engine
 
 Visit the [Official Website](https://recoilengine.org)
