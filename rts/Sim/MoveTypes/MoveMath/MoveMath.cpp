@@ -453,8 +453,13 @@ void CMoveMath::FloodFillRangeIsBlocked(const MoveDef& moveDef, const CSolidObje
 	spring::unordered_map<CSolidObject*, CMoveMath::BlockType>& blockMap = blockMaps[thread];
 	blockMap.clear();
 
+#ifdef HEADLESS_FAST
+	results.resize(areaToSample.GetArea());
+	std::uint8_t* out = results.data();
+#else
 	results.clear();
 	results.reserve(areaToSample.GetArea());
+#endif
 
 	MoveTypes::CheckCollisionQuery colliderInfo = (collider != nullptr)
 			? MoveTypes::CheckCollisionQuery(collider)
@@ -480,12 +485,115 @@ void CMoveMath::FloodFillRangeIsBlocked(const MoveDef& moveDef, const CSolidObje
 				if ((ret & BLOCK_STRUCTURE) != 0)
 					break;
 			}
+#ifdef HEADLESS_FAST
+			*out++ = ret;
+#else
 			results.emplace_back(ret);
+#endif
 		}
 	}
 }
 
+#ifdef HEADLESS_FAST
+void CMoveMath::FillRectSpeedMods(const MoveDef& moveDef, const SRectangle& r, const std::uint8_t* blockedMask, float* out)
+{
+	const int mapx = mapDims.mapx;
+	const int hmapx = mapDims.hmapx;
+	if (r.x1 < 0 || r.z1 < 0 || r.x2 > mapx || r.z2 > mapDims.mapy) {
+		int idx = 0;
+		for (int hmz = r.z1; hmz < r.z2; ++hmz) {
+			for (int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+				out[idx] = (blockedMask != nullptr && blockedMask[idx] != 0)
+					? 0.0f
+					: GetPosSpeedMod(moveDef, unsigned(hmx), unsigned(hmz));
+			}
+		}
+		return;
+	}
+
+	const unsigned char* typeMap = readMap->GetTypeMapSynced();
+	const float* maxHeightMap = readMap->GetMaxHeightMapSynced();
+	const float* slopeMap = readMap->GetSlopeMapSynced();
+	const CMapInfo::TerrainType* terrainTypes = mapInfo->terrainTypes;
+
+	int idx = 0;
+	switch (moveDef.speedModClass) {
+		case MoveDef::Tank: {
+			for (int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int zOff = hmz * mapx;
+				const int hzOff = (hmz >> 1) * hmapx;
+				for (int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					if (blockedMask != nullptr && blockedMask[idx] != 0) {
+						out[idx] = 0.0f;
+						continue;
+					}
+					const int hsq = (hmx >> 1) + hzOff;
+					const float height = maxHeightMap[zOff + hmx];
+					const float slope = slopeMap[hsq];
+					out[idx] = GroundSpeedMod(moveDef, height, slope) * terrainTypes[typeMap[hsq]].tankSpeed;
+				}
+			}
+		} break;
+		case MoveDef::KBot: {
+			for (int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int zOff = hmz * mapx;
+				const int hzOff = (hmz >> 1) * hmapx;
+				for (int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					if (blockedMask != nullptr && blockedMask[idx] != 0) {
+						out[idx] = 0.0f;
+						continue;
+					}
+					const int hsq = (hmx >> 1) + hzOff;
+					const float height = maxHeightMap[zOff + hmx];
+					const float slope = slopeMap[hsq];
+					out[idx] = GroundSpeedMod(moveDef, height, slope) * terrainTypes[typeMap[hsq]].kbotSpeed;
+				}
+			}
+		} break;
+		case MoveDef::Hover: {
+			for (int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int zOff = hmz * mapx;
+				const int hzOff = (hmz >> 1) * hmapx;
+				for (int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					if (blockedMask != nullptr && blockedMask[idx] != 0) {
+						out[idx] = 0.0f;
+						continue;
+					}
+					const int hsq = (hmx >> 1) + hzOff;
+					const float height = maxHeightMap[zOff + hmx];
+					const float slope = slopeMap[hsq];
+					out[idx] = HoverSpeedMod(moveDef, height, slope) * terrainTypes[typeMap[hsq]].hoverSpeed;
+				}
+			}
+		} break;
+		case MoveDef::Ship: {
+			for (int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int zOff = hmz * mapx;
+				const int hzOff = (hmz >> 1) * hmapx;
+				for (int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					if (blockedMask != nullptr && blockedMask[idx] != 0) {
+						out[idx] = 0.0f;
+						continue;
+					}
+					const int hsq = (hmx >> 1) + hzOff;
+					const float height = maxHeightMap[zOff + hmx];
+					const float slope = slopeMap[hsq];
+					out[idx] = ShipSpeedMod(moveDef, height, slope) * terrainTypes[typeMap[hsq]].shipSpeed;
+				}
+			}
+		} break;
+		default: {
+			const int area = r.GetArea();
+			for (int i = 0; i < area; ++i)
+				out[i] = 0.0f;
+		} break;
+	}
+}
+#endif
+
 bool CMoveMath::RangeHasExitOnly(int xmin, int xmax, int zmin, int zmax, const ObjectCollisionMapHelper& object) {
+	if (!yardmapStatusEffectsMap.HasAnyExitOnlyInRect(xmin, xmax, zmin, zmax))
+		return false;
 	for (int z = zmin; z <= zmax; z += FOOTPRINT_ZSTEP) {
 		for (int x = xmin; x <= xmax; x += FOOTPRINT_XSTEP)
 			if (object.IsExitOnlyAt(x, z)) return true;

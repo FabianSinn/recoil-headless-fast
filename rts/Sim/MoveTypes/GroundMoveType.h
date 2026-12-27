@@ -129,12 +129,17 @@ public:
 	float GetGroundHeight(const float3&) const;
 
 	void SyncWaypoints() override {
+#if defined(SYNCDEBUG) || defined(SYNCCHECK)
 		// Synced vars trigger a checksum update on change, which is expensive so we should check
 		// that there has been a change before triggering an update to the checksum.
 		if (!currWayPoint.bitExactEquals(earlyCurrWayPoint))
 			currWayPoint = earlyCurrWayPoint;
 		if (!nextWayPoint.bitExactEquals(earlyNextWayPoint))
 			nextWayPoint = earlyNextWayPoint;
+#else
+		currWayPoint = earlyCurrWayPoint;
+		nextWayPoint = earlyNextWayPoint;
+#endif
 	}
 	unsigned int GetPathId() override { return pathID; }
 

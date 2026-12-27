@@ -6,6 +6,51 @@
 */
 
 
+#ifdef HEADLESS_FAST_LUAJIT
+#ifndef SPRING_LUAJIT_SHIM_LUA_H
+#define SPRING_LUAJIT_SHIM_LUA_H
+#include <stdio.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <luajit-2.1/lua.h>
+#include <luajit-2.1/luajit.h>
+#ifdef __cplusplus
+}
+#endif
+
+typedef unsigned int lua_Hash;
+typedef FILE* (*lua_Func_fopen)(lua_State* L, const char* path, const char* mode);
+typedef FILE* (*lua_Func_popen)(lua_State* L, const char* command, const char* type);
+typedef int   (*lua_Func_pclose)(lua_State* L, FILE* stream);
+typedef int   (*lua_Func_system)(lua_State* L, const char* command);
+typedef int   (*lua_Func_remove)(lua_State* L, const char* pathname);
+typedef int   (*lua_Func_rename)(lua_State* L, const char* oldpath, const char* newpath);
+
+static inline void lua_set_fopen(lua_State* L, lua_Func_fopen f) { (void)L; (void)f; }
+static inline void lua_set_popen(lua_State* L, lua_Func_popen f, lua_Func_pclose c) { (void)L; (void)f; (void)c; }
+static inline void lua_set_system(lua_State* L, lua_Func_system f) { (void)L; (void)f; }
+static inline void lua_set_remove(lua_State* L, lua_Func_remove f) { (void)L; (void)f; }
+static inline void lua_set_rename(lua_State* L, lua_Func_rename f) { (void)L; (void)f; }
+
+static inline lua_Hash lua_calchash(const char* s, size_t l) { (void)s; (void)l; return 0; }
+static inline void lua_pushhstring(lua_State* L, lua_Hash h, const char* s, size_t l) {
+	(void)h;
+	lua_pushlstring(L, s, l);
+}
+
+#ifndef lua_isnoneornil
+#define lua_isnoneornil(L, n) (lua_type(L, (n)) <= 0)
+#endif
+#ifndef lua_lock
+#define lua_lock(L) ((void)(L))
+#endif
+#ifndef lua_unlock
+#define lua_unlock(L) ((void)(L))
+#endif
+#endif /* SPRING_LUAJIT_SHIM_LUA_H */
+#else
 #ifndef lua_h
 #define lua_h
 
@@ -407,5 +452,5 @@ struct lua_Debug {
 * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ******************************************************************************/
 
-
-#endif
+#endif /* lua_h */
+#endif /* HEADLESS_FAST_LUAJIT */

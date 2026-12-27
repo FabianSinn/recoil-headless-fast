@@ -147,7 +147,8 @@ CGameServer::~CGameServer()
 	quitServer = true;
 
 	LOG_L(L_INFO, "[%s][1]", __func__);
-	thread.join();
+	if (thread.joinable())
+		thread.join();
 	LOG_L(L_INFO, "[%s][2]", __func__);
 
 	// after this, demoRecorder goes out of scope and its dtor is called
@@ -262,7 +263,16 @@ void CGameServer::Initialize()
 	lastNewFrameTick = spring_gettime();
 	lastBandwidthUpdate = spring_gettime();
 
+#ifdef HEADLESS_FAST
+	isDemoPlayback = (demoReader != nullptr);
+	if (myGameSetup->onlyLocal || demoReader != nullptr) {
+		synchronousMode = true;
+	} else {
+		thread = spring::thread(std::bind(&CGameServer::UpdateLoop, this));
+	}
+#else
 	thread = spring::thread(std::bind(&CGameServer::UpdateLoop, this));
+#endif
 
 	LOG("%s: thread affinity %x", __func__, Threading::GetAffinity());
 
@@ -782,11 +792,13 @@ void CGameServer::CheckSync()
 
 #else
 
+#ifndef HEADLESS_FAST
 	// Make it clear this build isn't suitable for release.
 	if (!syncErrorFrame || (serverFrameNum - syncErrorFrame > SYNCCHECK_MSG_TIMEOUT)) {
 		syncErrorFrame = serverFrameNum;
 		Message(NoSyncCheck);
 	}
+#endif
 #endif
 }
 
@@ -796,6 +808,23 @@ float CGameServer::GetDemoTime() const {
 	return (startTime + serverFrameNum * INV_GAME_SPEED);
 }
 
+
+void CGameServer::TickSynchronous()
+{
+	ServerReadNet();
+	if (!gameHasStarted) {
+		CheckForGameStart();
+	} else if (!isPaused) {
+		if (isDemoPlayback) {
+			if (demoReader != nullptr) {
+				modGameTime = std::max(modGameTime, demoReader->GetNextDemoReadTime()) + 0.001f;
+				CreateNewFrame(false, true);
+			}
+		} else {
+			CreateNewFrame(false, true);
+		}
+	}
+}
 
 void CGameServer::Update()
 {
@@ -2231,7 +2260,7 @@ void CGameServer::CheckForGameStart(bool forced)
 				rng.Seed(spring_tomsecs(readyTime - serverStartTime));
 		}
 	}
-	if (spring_istime(readyTime) && ((spring_gettime() - readyTime) > gameStartDelay)) {
+	if (spring_istime(readyTime) && ((spring_gettime() - readyTime) > gameStartDelay || (synchronousMode && myGameSetup->gameStartDelay == 0))) {
 		StartGame(forced);
 	}
 }

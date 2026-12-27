@@ -133,6 +133,9 @@ namespace QTPFS {
 		void InitNodeLayer(unsigned int layerNum, const SRectangle& r);
 		void InitRootSize(const SRectangle& r);
 		void UpdateNodeLayer(unsigned int layerNum, const SRectangle& r, int currentThread);
+#ifdef HEADLESS_FAST
+		void ActivateLayer(unsigned int layerNum);
+#endif
 
 		bool InitializeSearch(entt::basic_registry<QTPFS::entity> &reg, QTPFS::entity searchEntity);
 		void RemovePathSearch(entt::basic_registry<QTPFS::entity> &reg, QTPFS::entity pathEntity);
@@ -188,6 +191,9 @@ namespace QTPFS {
 		std::vector<SearchThreadData> searchThreadData;
 		std::vector<UpdateThreadData> updateThreadData;
 		std::vector<unsigned char> nodeLayerUpdatePriorityOrder;
+#ifdef HEADLESS_FAST
+		std::vector<uint8_t> layerActivated;
+#endif
 
 		PathTraceMap pathTraces;
 		SharedPathMap sharedPaths;

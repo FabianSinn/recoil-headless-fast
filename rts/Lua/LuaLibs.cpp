@@ -33,6 +33,38 @@ namespace LuaLibs {
 			LUA_OPEN_LIB(L, luaopen_table);
 			LUA_OPEN_LIB(L, luaopen_string);
 		}
+#ifdef HEADLESS_FAST_LUAJIT
+		static const bool jitEnabled = []() {
+			const char* s = std::getenv("HEADLESS_FAST_LUAJIT_JIT");
+			return (s != nullptr) && (s[0] == '1');
+		}();
+		if (jitEnabled) {
+			LUA_OPEN_LIB(L, luaopen_jit);
+			const char* optEnv = std::getenv("HEADLESS_FAST_LUAJIT_OPT");
+			std::string optCmd = "if jit and jit.opt then jit.opt.start(";
+			if (optEnv != nullptr && optEnv[0] != '\0') {
+				const char* p = optEnv;
+				bool first = true;
+				while (*p) {
+					const char* c = std::strchr(p, ',');
+					if (!first) optCmd += ",";
+					first = false;
+					optCmd += "'";
+					if (c) { optCmd.append(p, c - p); p = c + 1; }
+					else   { optCmd.append(p); break; }
+					optCmd += "'";
+				}
+			} else {
+				optCmd += "'hotloop=150','hotexit=30','tryside=2','maxtrace=8000','maxrecord=12000','maxmcode=16384','sizemcode=1024'";
+			}
+			optCmd += ") end";
+			if (luaL_dostring(L, optCmd.c_str()) != 0)
+				lua_pop(L, 1);
+			// Keep synced global namespace clean
+			lua_pushnil(L);
+			lua_setglobal(L, "jit");
+		}
+#endif
 	}
 
 	void OpenUnsynced(lua_State* L)
@@ -56,6 +88,16 @@ namespace LuaLibs {
 			, "tmpname"
 			, "getenv"
 		});
+#ifdef HEADLESS_FAST_LUAJIT
+		lua_getglobal(L, "math");
+		if (lua_istable(L, -1)) {
+			lua_pushcfunction(L, spring_lua_unsynced_rand);
+			lua_setfield(L, -2, "random");
+			lua_pushcfunction(L, spring_lua_unsynced_srand);
+			lua_setfield(L, -2, "randomseed");
+		}
+		lua_pop(L, 1);
+#endif
 	}
 
 } // namespace LuaLibs

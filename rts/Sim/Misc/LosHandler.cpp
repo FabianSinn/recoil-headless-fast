@@ -614,11 +614,165 @@ void ILosType::Update()
 }
 
 
+#ifdef HEADLESS_FAST
+template<int TYPE>
+void ILosType::UpdateUnitsFast(const std::vector<CUnit*>& activeUnits)
+{
+	RECOIL_DETAILED_TRACY_ZONE;
+	constexpr bool sightOnly = (TYPE == LOS_TYPE_LOS) || (TYPE == LOS_TYPE_AIRLOS);
+	constexpr bool isRaycast = (TYPE == LOS_TYPE_LOS) || (TYPE == LOS_TYPE_RADAR);
+	const bool globalLosCheck = sightOnly;
+	const bool separateJammers = modInfo.separateJammers;
+
+	for (CUnit* unit : activeUnits) {
+		if (unit->isDead || unit->beingBuilt)
+			continue;
+
+		SLosInstance* uli = unit->los[TYPE];
+
+		int rawRadius = 0;
+		if constexpr (TYPE == LOS_TYPE_LOS)               rawRadius = unit->losRadius;
+		else if constexpr (TYPE == LOS_TYPE_AIRLOS)       rawRadius = unit->airLosRadius;
+		else if constexpr (TYPE == LOS_TYPE_RADAR)        rawRadius = unit->radarRadius;
+		else if constexpr (TYPE == LOS_TYPE_SONAR)        rawRadius = unit->sonarRadius;
+		else if constexpr (TYPE == LOS_TYPE_JAMMER)       rawRadius = unit->jammerRadius;
+		else if constexpr (TYPE == LOS_TYPE_SEISMIC)      rawRadius = unit->seismicRadius;
+		else if constexpr (TYPE == LOS_TYPE_SONAR_JAMMER) rawRadius = unit->sonarJamRadius;
+
+		const float radius = float((rawRadius / SQUARE_SIZE) >> mipLevel);
+
+		if (uli == nullptr) {
+			if (radius <= 0.0f)
+				continue;
+			if constexpr (!sightOnly) {
+				if (!unit->activated || unit->IsStunned())
+					continue;
+			}
+			if (globalLosCheck && losHandler->GetGlobalLOS(unit->allyteam))
+				continue;
+		} else {
+			if constexpr (!sightOnly) {
+				if (!unit->activated || unit->IsStunned()) {
+					RemoveUnit(unit);
+					continue;
+				}
+			}
+			if (globalLosCheck && losHandler->GetGlobalLOS(unit->allyteam))
+				continue;
+		}
+
+		const float3 losPos = unit->midPos;
+		const float height = isRaycast ? GetHeight(unit) : 0.0f;
+		const int2 baseLos = PosToSquare(losPos);
+		int allyteam = unit->allyteam;
+
+		if constexpr (TYPE == LOS_TYPE_JAMMER || TYPE == LOS_TYPE_SONAR_JAMMER)
+			allyteam *= separateJammers;
+
+		if (radius <= 0.0f) {
+			if (uli != nullptr) {
+				unit->los[TYPE] = nullptr;
+				UnrefInstance(uli);
+			}
+			continue;
+		}
+
+		if (uli != nullptr
+		    && (uli->basePos    == baseLos)
+		    && (uli->baseHeight == height)
+		    && (uli->radius     == radius)
+		    && (uli->allyteam   == allyteam))
+			continue;
+
+		if (uli != nullptr) {
+			unit->los[TYPE] = nullptr;
+			UnrefInstance(uli);
+		}
+
+		const int hash = GetHashNum(unit->allyteam, baseLos, radius);
+		auto vit = instanceHashes.find(hash);
+		bool reused = false;
+		if (vit != instanceHashes.end()) {
+			for (SLosInstance* li : vit->second) {
+				if (li != nullptr
+				    && (li->basePos    == baseLos)
+				    && (li->baseHeight == height)
+				    && (li->radius     == radius)
+				    && (li->allyteam   == allyteam)) {
+					cacheHits += isRaycast;
+					unit->los[TYPE] = li;
+					RefInstance(li);
+					reused = true;
+					break;
+				}
+			}
+		}
+		if (reused)
+			continue;
+
+		cacheFails += isRaycast;
+		SLosInstance* li = CreateInstance();
+		li->Init(radius, allyteam, baseLos, height, hash);
+		li->refCount++;
+		unit->los[TYPE] = li;
+		instanceHashes[hash].push_back(li);
+		UpdateInstanceStatus(li, SLosInstance::TLosStatus::NEW);
+	}
+}
+#endif
+
 void ILosType::UpdateHeightMapSynced(SRectangle rect)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
 	if (algoType == LOS_ALGO_CIRCLE)
 		return;
+
+#ifdef HEADLESS_FAST
+	if (losCache.empty() && instanceHashes.empty())
+		return;
+	const int rx = rect.x1 * SQUARE_SIZE;
+	const int ry = rect.y1 * SQUARE_SIZE;
+	const int hw = rect.GetWidth() * (SQUARE_SIZE / 2);
+	const int hh = rect.GetHeight() * (SQUARE_SIZE / 2);
+	auto CheckOverlap = [&](SLosInstance* li) -> bool {
+		const int2 pos = li->basePos * mipDiv;
+		const int radius = li->radius * mipDiv;
+
+		int2 circleDistance;
+		circleDistance.x = std::abs(pos.x - rx) - hw;
+		circleDistance.y = std::abs(pos.y - ry) - hh;
+
+		if (circleDistance.x > radius) { return false; }
+		if (circleDistance.y > radius) { return false; }
+		if (circleDistance.x <= 0) { return true; }
+		if (circleDistance.y <= 0) { return true; }
+
+		return (Square(circleDistance.x) + Square(circleDistance.y)) <= Square(radius);
+	};
+
+	for (auto it = losCache.begin(); it != losCache.end();) {
+		SLosInstance* li = *it;
+		if (li->refCount > 0 || !CheckOverlap(li)) {
+			++it;
+			continue;
+		}
+
+		it = losCache.erase(it);
+		li->isCached = false;
+		DeleteInstance(li);
+	}
+
+	for (auto& p: instanceHashes) {
+		for (SLosInstance* li: p.second) {
+			if (li->status & SLosInstance::TLosStatus::RECALC)
+				continue;
+			if (!CheckOverlap(li))
+				continue;
+
+			UpdateInstanceStatus(li, SLosInstance::TLosStatus::RECALC);
+		}
+	}
+#else
 
 	auto CheckOverlap = [&](SLosInstance* li, SRectangle rect) -> bool {
 		int2 pos = li->basePos * mipDiv;
@@ -663,6 +817,7 @@ void ILosType::UpdateHeightMapSynced(SRectangle rect)
 			UpdateInstanceStatus(li, SLosInstance::TLosStatus::RECALC);
 		}
 	}
+#endif
 }
 
 
@@ -846,9 +1001,22 @@ void CLosHandler::Update()
 		// all at once
 		{
 			ZoneScopedN("Sim::Los::UpdateLosTypeMT");
+#ifdef HEADLESS_FAST
+			switch (lt->type) {
+				case ILosType::LOS_TYPE_LOS:          lt->UpdateUnitsFast<ILosType::LOS_TYPE_LOS>(activeUnits); break;
+				case ILosType::LOS_TYPE_AIRLOS:       lt->UpdateUnitsFast<ILosType::LOS_TYPE_AIRLOS>(activeUnits); break;
+				case ILosType::LOS_TYPE_RADAR:        lt->UpdateUnitsFast<ILosType::LOS_TYPE_RADAR>(activeUnits); break;
+				case ILosType::LOS_TYPE_SONAR:        lt->UpdateUnitsFast<ILosType::LOS_TYPE_SONAR>(activeUnits); break;
+				case ILosType::LOS_TYPE_JAMMER:       lt->UpdateUnitsFast<ILosType::LOS_TYPE_JAMMER>(activeUnits); break;
+				case ILosType::LOS_TYPE_SEISMIC:      lt->UpdateUnitsFast<ILosType::LOS_TYPE_SEISMIC>(activeUnits); break;
+				case ILosType::LOS_TYPE_SONAR_JAMMER: lt->UpdateUnitsFast<ILosType::LOS_TYPE_SONAR_JAMMER>(activeUnits); break;
+				default: break;
+			}
+#else
 			for (CUnit* u : activeUnits) {
 				lt->UpdateUnit(u, false);
 			}
+#endif
 		}
 		#endif
 

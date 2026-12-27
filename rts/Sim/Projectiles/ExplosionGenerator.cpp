@@ -372,6 +372,14 @@ bool CExplosionGeneratorHandler::GenExplosion(
 	bool withMutex
 ) {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics)
+		return true;
+#endif
 	IExplosionGenerator* expGen = GetGenerator(expGenID);
 
 	if (expGen == nullptr)

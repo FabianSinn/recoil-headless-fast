@@ -29,6 +29,7 @@
 #include "Sim/Units/UnitHandler.h"
 #include "System/Config/ConfigHandler.h"
 #include "System/EventHandler.h"
+#include "System/ForkServer.h"
 #include "System/GlobalConfig.h"
 #include "System/Log/ILog.h"
 #include "System/SpringMath.h"
@@ -238,7 +239,14 @@ void CGame::UpdateNetMessageProcessingTimeLeft()
 	} else {
 		// ensure ClientReadNet returns at least every 15 simframes
 		// so CGame can process keyboard input, and render etc.
+#ifdef HEADLESS_FAST
+		if (gameServer->IsSynchronous())
+			msgProcTimeLeft = 1e9f;
+		else
+			msgProcTimeLeft = (GAME_SPEED / float(globalConfig.minDrawFPS) * gs->wantedSpeedFactor) * 1000.0f;
+#else
 		msgProcTimeLeft = (GAME_SPEED / float(globalConfig.minDrawFPS) * gs->wantedSpeedFactor) * 1000.0f;
+#endif
 	}
 }
 
@@ -264,7 +272,8 @@ void CGame::ClientReadNet()
 	UpdateNumQueuedSimFrames();
 	UpdateNetMessageProcessingTimeLeft();
 
-	const spring_time msgProcEndTime = spring_gettime() + spring_msecs(GetNetMessageProcessingTimeLimit());
+	const bool isSyncHeadless = (gameServer != nullptr && gameServer->IsSynchronous());
+	const spring_time msgProcEndTime = isSyncHeadless ? spring_notime : (spring_gettime() + spring_msecs(GetNetMessageProcessingTimeLimit()));
 
 	const bool haveServerDemo = (gameServer != nullptr && gameServer->GetDemoReader() != nullptr);
 	const bool haveClientDemo = (clientNet->GetDemoRecorder() != nullptr);
@@ -273,7 +282,7 @@ void CGame::ClientReadNet()
 	while (true) {
 		if (msgProcTimeLeft <= 0.0f)
 			break;
-		if (spring_gettime() > msgProcEndTime)
+		if (!isSyncHeadless && spring_gettime() > msgProcEndTime)
 			break;
 
 		lastNetPacketProcessTime = spring_gettime();
@@ -533,7 +542,16 @@ void CGame::ClientReadNet()
 
 			case NETMSG_RANDSEED: {
 				ZoneScopedN("Net::RandSeed");
+#ifdef HEADLESS_FAST
+				if (ForkServer::IsForkedChild() && ForkServer::GetPendingSeed() != 0) {
+					gsRNG.SetSeed(ForkServer::GetPendingSeed(), true);
+					ForkServer::ConsumePendingSeed();
+				} else {
+					gsRNG.SetSeed(*((uint32_t*)&inbuf[1]), true);
+				}
+#else
 				gsRNG.SetSeed(*((uint32_t*)&inbuf[1]), true);
+#endif
 				AddTraffic(-1, packetCode, dataLength);
 			} break;
 

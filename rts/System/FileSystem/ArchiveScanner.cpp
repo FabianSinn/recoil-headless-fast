@@ -1677,6 +1677,9 @@ void DumpArchiveChecksum(const std::string& lcName, const sha512::raw_digest& cs
 
 sha512::raw_digest CArchiveScanner::GetArchiveSingleChecksumBytes(const std::string& filePath)
 {
+#ifdef HEADLESS_FAST
+	return sha512::NULL_RAW_DIGEST;
+#endif
 	std::lock_guard<decltype(scannerMutex)> lck(scannerMutex);
 
 	// compute checksum for archive only when it is actually loaded by e.g. PreGame or LuaVFS

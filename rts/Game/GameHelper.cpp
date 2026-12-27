@@ -166,8 +166,10 @@ void CGameHelper::DoExplosionDamage(
 		// damage directly
 		unit->DoDamage(expDamages, expImpulse, owner, weaponDefID, projectileID);
 	} else {
-		// damage later
-		waitingDamages[(gs->frameNum + int(expDist / expSpeed) - (DIRECT_EXPLOSION_DAMAGE_SPEED_SCALE - 1)) & (waitingDamages.size() - 1)].emplace_back(std::move(expDamages), expImpulse, ((owner != nullptr)? owner->id: -1), unit->id, weaponDefID, projectileID);
+		// damage later (guard float->int overflow when expSpeed == 0 to match x86_64 cvttss2si on ARM64)
+		const float expDelayF = expDist / expSpeed;
+		const int expDelay = (expDelayF >= -2147483648.0f && expDelayF < 2147483648.0f) ? int(expDelayF) : (-2147483647 - 1);
+		waitingDamages[(gs->frameNum + expDelay - (DIRECT_EXPLOSION_DAMAGE_SPEED_SCALE - 1)) & (waitingDamages.size() - 1)].emplace_back(std::move(expDamages), expImpulse, ((owner != nullptr)? owner->id: -1), unit->id, weaponDefID, projectileID);
 	}
 }
 

@@ -356,6 +356,13 @@ static void PushFunctionEnv(lua_State* L, const char* caller, int funcIndex)
 
 void LuaUtils::PushCurrentFuncEnv(lua_State* L, const char* caller)
 {
+#ifdef HEADLESS_FAST_LUAJIT
+	lua_Debug ar;
+	if (lua_getstack(L, 1, &ar) == 0) {
+		lua_pushvalue(L, LUA_GLOBALSINDEX);
+		return;
+	}
+#endif
 	PushCurrentFunc(L, caller);
 	PushFunctionEnv(L, caller, -1);
 	lua_remove(L, -2); // remove the function

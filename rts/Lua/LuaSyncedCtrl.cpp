@@ -802,9 +802,9 @@ static int SetSolidObjectPhysicalState(lua_State* L, CSolidObject* o)
 	rot.y = luaL_checknumber(L, 9);
 	rot.z = luaL_checknumber(L, 10);
 
-	drag.x = std::clamp(luaL_optnumber(L, 11, drag.x), 0.0f, 1.0f);
-	drag.y = std::clamp(luaL_optnumber(L, 12, drag.y), 0.0f, 1.0f);
-	drag.z = std::clamp(luaL_optnumber(L, 13, drag.z), 0.0f, 1.0f);
+	drag.x = std::clamp(luaL_optfloat(L, 11, drag.x), 0.0f, 1.0f);
+	drag.y = std::clamp(luaL_optfloat(L, 12, drag.y), 0.0f, 1.0f);
+	drag.z = std::clamp(luaL_optfloat(L, 13, drag.z), 0.0f, 1.0f);
 
 	o->SetDirVectorsEuler(rot);
 	// do not need ForcedSpin, above three calls cover it
@@ -1561,6 +1561,37 @@ void SetRulesParam(lua_State* L, const char* caller, int offset,
 	const int valIndex = offset + 2;
 	const int losIndex = offset + 3; // table
 
+#ifdef HEADLESS_FAST
+	size_t keyLen = 0;
+	const char* keyPtr = luaL_checklstring(L, index, &keyLen);
+	const std::string_view key(keyPtr, keyLen);
+
+	if (lua_isnoneornil(L, valIndex)) {
+		params.Erase(key);
+		return; //no need to set los if param was erased
+	}
+
+	if (!lua_israwnumber(L, valIndex) && !lua_israwboolean(L, valIndex) && !lua_isstring(L, valIndex)) {
+		params.Erase(key);
+		luaL_error(L, "Incorrect arguments to %s()", caller);
+	}
+
+	LuaRulesParams::Param& param = params.GetOrCreate(key);
+
+	// set the value of the parameter
+	if (lua_israwnumber(L, valIndex)) {
+		param.value.emplace <float> (lua_tofloat(L, valIndex));
+	} else if (lua_israwboolean(L, valIndex)) {
+		param.value.emplace <bool> (lua_toboolean(L, valIndex));
+	} else {
+		size_t vlen = 0;
+		const char* vptr = lua_tolstring(L, valIndex, &vlen);
+		if (std::holds_alternative<std::string>(param.value))
+			std::get<std::string>(param.value).assign(vptr, vlen);
+		else
+			param.value.emplace <std::string> (vptr, vlen);
+	}
+#else
 	const std::string& key = luaL_checkstring(L, index);
 
 	LuaRulesParams::Param& param = params[key];
@@ -1579,6 +1610,7 @@ void SetRulesParam(lua_State* L, const char* caller, int offset,
 		params.erase(key);
 		luaL_error(L, "Incorrect arguments to %s()", caller);
 	}
+#endif
 
 	// set the los checking of the parameter
 	if (lua_istable(L, losIndex)) {
@@ -3990,7 +4022,7 @@ int LuaSyncedCtrl::SetUnitPosErrorParams(lua_State* L)
 	unit->nextPosErrorUpdate = luaL_optint(L, 8, unit->nextPosErrorUpdate);
 
 	if (lua_isnumber(L, 9) && lua_isboolean(L, 10))
-		unit->SetPosErrorBit(std::clamp(lua_tointeger(L, 9), 0, teamHandler.ActiveAllyTeams()), lua_toboolean(L, 10));
+		unit->SetPosErrorBit(std::clamp(lua_toint(L, 9), 0, teamHandler.ActiveAllyTeams()), lua_toboolean(L, 10));
 
 	return 0;
 }
@@ -4661,7 +4693,8 @@ int LuaSyncedCtrl::AddGrass(lua_State* L)
 	const float3 pos(luaL_checkfloat(L, 1), 0.0f, luaL_checkfloat(L, 2));
 	const uint8_t grassValue = static_cast<uint8_t>(luaL_optint(L, 3, 1));
 
-	grassDrawer->AddGrass(pos.cClampInBounds(), grassValue);
+	if (grassDrawer != nullptr)
+		grassDrawer->AddGrass(pos.cClampInBounds(), grassValue);
 	return 0;
 }
 
@@ -4675,7 +4708,8 @@ int LuaSyncedCtrl::RemoveGrass(lua_State* L)
 {
 	const float3 pos(luaL_checkfloat(L, 1), 0.0f, luaL_checkfloat(L, 2));
 
-	grassDrawer->RemoveGrass(pos.cClampInBounds());
+	if (grassDrawer != nullptr)
+		grassDrawer->RemoveGrass(pos.cClampInBounds());
 	return 0;
 }
 
@@ -4928,11 +4962,11 @@ int LuaSyncedCtrl::SetFeatureResources(lua_State* L)
 	feature->defResources.metal  = std::max(0.0f, luaL_optfloat(L, 6, feature->defResources.metal));
 	feature->defResources.energy = std::max(0.0f, luaL_optfloat(L, 7, feature->defResources.energy));
 
-	feature->resources.metal  = std::clamp(luaL_checknumber(L, 2), 0.0f, feature->defResources.metal );
-	feature->resources.energy = std::clamp(luaL_checknumber(L, 3), 0.0f, feature->defResources.energy);
+	feature->resources.metal  = std::clamp(luaL_checkfloat(L, 2), 0.0f, feature->defResources.metal );
+	feature->resources.energy = std::clamp(luaL_checkfloat(L, 3), 0.0f, feature->defResources.energy);
 
-	feature->reclaimTime = std::clamp(luaL_optnumber(L, 4, feature->reclaimTime), 1.0f, 1000000.0f);
-	feature->reclaimLeft = std::clamp(luaL_optnumber(L, 5, feature->reclaimLeft), 0.0f,       1.0f);
+	feature->reclaimTime = std::clamp(luaL_optfloat(L, 4, feature->reclaimTime), 1.0f, 1000000.0f);
+	feature->reclaimLeft = std::clamp(luaL_optfloat(L, 5, feature->reclaimLeft), 0.0f,       1.0f);
 	return 0;
 }
 
@@ -4968,7 +5002,7 @@ int LuaSyncedCtrl::SetFeatureResurrect(lua_State* L)
 	if (!lua_isnoneornil(L, 3))
 		feature->buildFacing = LuaUtils::ParseFacing(L, __func__, 3);
 
-	feature->resurrectProgress = std::clamp(luaL_optnumber(L, 4, feature->resurrectProgress), 0.0f, 1.0f);
+	feature->resurrectProgress = std::clamp(luaL_optfloat(L, 4, feature->resurrectProgress), 0.0f, 1.0f);
 	return 0;
 }
 
@@ -7699,6 +7733,17 @@ int LuaSyncedCtrl::SpawnExplosion(lua_State* L)
  */
 int LuaSyncedCtrl::SpawnCEG(lua_State* L)
 {
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics) {
+		lua_pushboolean(L, true);
+		lua_pushnumber(L, 0);
+		return 2;
+	}
+#endif
 	const float3 pos = {luaL_optfloat(L, 2, 0.0f), luaL_optfloat(L, 3, 0.0f), luaL_optfloat(L, 4, 0.0f)};
 	const float3 dir = {luaL_optfloat(L, 5, 0.0f), luaL_optfloat(L, 6, 0.0f), luaL_optfloat(L, 7, 0.0f)};
 

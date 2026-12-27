@@ -12,6 +12,7 @@
 #include "creg_cond.h"
 #include "System/UnorderedMap.hpp"
 #include "System/StringUtil.h"
+#include <cassert>
 #include "System/SpringHash.h"
 
 

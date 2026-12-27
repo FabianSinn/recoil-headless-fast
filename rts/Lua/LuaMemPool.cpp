@@ -108,6 +108,12 @@ void LuaMemPool::Clear()
 void* LuaMemPool::Alloc(size_t size)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	if (!LuaMemPool::enabled)
+		return ::operator new(size);
+
+	return luaMemPoolImpl->allocMem(size);
+#else
 	if (!LuaMemPool::enabled) {
 		allocStats[STAT_NAE] += 1 * (size > 0);
 		allocStats[STAT_NBE] += size;
@@ -147,6 +153,7 @@ void* LuaMemPool::Alloc(size_t size)
 	}
 
 	return ptr;
+#endif
 }
 
 void* LuaMemPool::Realloc(void* ptr, size_t nsize, size_t osize)
@@ -155,6 +162,18 @@ void* LuaMemPool::Realloc(void* ptr, size_t nsize, size_t osize)
 	if (ptr == nullptr || osize == 0)
 		return Alloc(nsize);
 
+#ifdef HEADLESS_FAST
+	if (!LuaMemPool::enabled) {
+		void* newPtr = ::operator new(nsize);
+		if (newPtr == nullptr)
+			return nullptr;
+		std::memcpy(newPtr, ptr, std::min(nsize, osize));
+		::operator delete(ptr);
+		return newPtr;
+	}
+
+	return luaMemPoolImpl->reAllocMem(ptr, nsize);
+#else
 	if (!LuaMemPool::enabled) {
 		void* newPtr = ::operator new(nsize);
 
@@ -201,6 +220,7 @@ void* LuaMemPool::Realloc(void* ptr, size_t nsize, size_t osize)
 #endif
 	}
 	return ret;
+#endif
 }
 
 void LuaMemPool::Free(void* ptr, size_t size)

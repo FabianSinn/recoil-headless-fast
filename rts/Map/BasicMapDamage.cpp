@@ -166,7 +166,8 @@ void CBasicMapDamage::Explosion(const float3& pos, float strength, float radius,
 				explDif /= ((math::fabs(prevDif) / EXPLOSION_LIFETIME) + 1);
 
 			if (explDif < -0.3f && strength > 200.0f)
-				grassDrawer->RemoveGrass(float3(x * SQUARE_SIZE, 0.0f, y * SQUARE_SIZE));
+				if (grassDrawer != nullptr) // never created in the fast headless build
+					grassDrawer->RemoveGrass(float3(x * SQUARE_SIZE, 0.0f, y * SQUARE_SIZE));
 
 			minMax.x = std::min(minMax.x, explDif);
 			minMax.y = std::max(minMax.y, explDif);

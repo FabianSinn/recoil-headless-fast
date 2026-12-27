@@ -5,13 +5,16 @@
 
 #include <string>
 #include <cstring> // strlen
+#include <cstdlib> // getenv
 #include <cassert>
 
 #include "LuaUser.h"
 #include "lua.h"
 #include "lualib.h"
 #include "lauxlib.h"
+#ifndef HEADLESS_FAST_LUAJIT
 #include "lib/lua/src/lstate.h"
+#endif
 #include "lib/streflop/streflop_cond.h"
 #include "System/Log/ILog.h"
 #include "System/BranchPrediction.h"
@@ -32,7 +35,7 @@ static inline std::string luaL_tosstring(lua_State* L, int index)
 {
 	size_t len = 0;
 	const char* s = lua_tolstring(L, index, &len);
-	return std::string(s, len);
+	return s ? std::string(s, len) : std::string();
 }
 
 
@@ -86,7 +89,7 @@ static inline int lua_toint(lua_State* L, int idx)
 static inline float lua_tofloat(lua_State* L, int idx)
 {
 	const float n = lua_tonumber(L, idx);
-#if defined(REPORT_LUANAN)
+#if defined(REPORT_LUANAN) && !defined(HEADLESS_FAST)
 	// Note:
 	// luaL_argerror must be called from inside of lua, else it calls exit()
 	// so it can't be used in LuaParser::Get...() and similar
@@ -147,8 +150,14 @@ static inline int luaS_absIndex(lua_State* L, const int i)
 template<typename T>
 static inline T luaL_SpringOpt(lua_State* L, int idx, const T def, T(*lua_optFoo)(lua_State*, int, const T), T(*lua_toFoo)(lua_State*, int), int typeFoo, const char* caller)
 {
+#ifndef HEADLESS_FAST_LUAJIT
 	if (L->errorJmp)
 		return (*lua_optFoo)(L, idx, def);
+#else
+	(void)lua_optFoo;
+	if (lua_isnoneornil(L, idx))
+		return def;
+#endif
 
 	T ret = (*lua_toFoo)(L, idx);
 	if (ret || (lua_type(L, idx) == typeFoo))
@@ -163,8 +172,14 @@ static inline T luaL_SpringOpt(lua_State* L, int idx, const T def, T(*lua_optFoo
 
 static inline std::string luaL_SpringOptString(lua_State* L, int idx, const std::string& def, std::string(*lua_optFoo)(lua_State*, int, const std::string&), std::string(*lua_toFoo)(lua_State*, int), int typeFoo, const char* caller)
 {
+#ifndef HEADLESS_FAST_LUAJIT
 	if (L->errorJmp)
 		return (*lua_optFoo)(L, idx, def);
+#else
+	(void)lua_optFoo;
+	if (lua_isnoneornil(L, idx))
+		return def;
+#endif
 
 	std::string ret = (*lua_toFoo)(L, idx);
 	if (!ret.empty() || (lua_type(L, idx) == typeFoo))
@@ -179,8 +194,17 @@ static inline std::string luaL_SpringOptString(lua_State* L, int idx, const std:
 
 static inline const char* luaL_SpringOptCString(lua_State* L, int idx, const char* def, size_t* len, const char*(*lua_optFoo)(lua_State*, int, const char*, size_t*), const char*(*lua_toFoo)(lua_State*, int, size_t*), int typeFoo, const char* caller)
 {
+#ifndef HEADLESS_FAST_LUAJIT
 	if (L->errorJmp)
 		return (*lua_optFoo)(L, idx, def, len);
+#else
+	(void)lua_optFoo;
+	if (lua_isnoneornil(L, idx)) {
+		if (len != nullptr)
+			*len = strlen(def);
+		return def;
+	}
+#endif
 
 	const char* ret = (*lua_toFoo)(L, idx, len);
 	if (ret || (lua_type(L, idx) == typeFoo))
@@ -196,8 +220,14 @@ static inline const char* luaL_SpringOptCString(lua_State* L, int idx, const cha
 }
 
 
+#ifdef HEADLESS_FAST_LUAJIT
+static inline bool lua_toboolean_bool(lua_State* L, int idx) { return lua_toboolean(L, idx) != 0; }
+#define luaL_optboolean(L,idx,def)     (luaL_SpringOpt<bool>(L,idx,def,::luaL_optboolean,lua_toboolean_bool,LUA_TBOOLEAN,__FUNCTION__))
+#define luaL_optfloat(L,idx,def)       (luaL_SpringOpt<float>(L,idx,def,::luaL_optfloat,lua_tofloat,LUA_TNUMBER,__FUNCTION__))
+#else
 #define luaL_optboolean(L,idx,def)     (luaL_SpringOpt<bool>(L,idx,def,::luaL_optboolean,lua_toboolean,LUA_TBOOLEAN,__FUNCTION__))
 #define luaL_optfloat(L,idx,def)       ((float)luaL_SpringOpt<lua_Number>(L,idx,def,::luaL_optfloat,lua_tofloat,LUA_TNUMBER,__FUNCTION__))
+#endif
 #define luaL_optinteger(L,idx,def)     (luaL_SpringOpt<lua_Integer>(L,idx,def,::luaL_optinteger,lua_tointeger,LUA_TNUMBER,__FUNCTION__))
 #define luaL_optlstring(L,idx,def,len) (luaL_SpringOptCString(L,idx,def,len,::luaL_optlstring,lua_tolstring,LUA_TSTRING,__FUNCTION__))
 #define luaL_optnumber(L,idx,def)      (luaL_SpringOpt<lua_Number>(L,idx,def,::luaL_optnumber,lua_tonumber,LUA_TNUMBER,__FUNCTION__))
@@ -223,11 +253,28 @@ struct luaContextData;
 
 static inline luaContextData* GetLuaContextData(const lua_State* L)
 {
+#ifdef HEADLESS_FAST_LUAJIT
+	void* ud = nullptr;
+	lua_getallocf(const_cast<lua_State*>(L), &ud);
+	return reinterpret_cast<luaContextData*>(ud);
+#else
 	return reinterpret_cast<luaContextData*>(G(L)->ud);
+#endif
 }
 
 static inline lua_State* LUA_OPEN(luaContextData* lcd) {
-	return lua_newstate(spring_lua_alloc, lcd); // we want to use our own memory allocator
+	lua_State* L = lua_newstate(spring_lua_alloc, lcd); // we want to use our own memory allocator
+#ifdef HEADLESS_FAST_LUAJIT
+	if (L != nullptr) {
+		static const bool jitOn = []() {
+			const char* s = std::getenv("HEADLESS_FAST_LUAJIT_JIT");
+			return (s != nullptr && s[0] == '1');
+		}();
+		if (!jitOn)
+			luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
+	}
+#endif
+	return L;
 }
 
 static inline void LUA_CLOSE(lua_State** L) {

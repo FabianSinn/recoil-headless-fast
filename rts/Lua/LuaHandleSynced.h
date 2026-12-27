@@ -274,7 +274,11 @@ class CSplitLuaHandle
 		CUnsyncedLuaHandle unsyncedLuaHandle;
 
 	public:
+#ifdef HEADLESS_FAST
+		static void ClearGameParams() { gameParams.clear(); }
+#else
 		static void ClearGameParams() { spring::clear_unordered_map(gameParams); }
+#endif
 		static const LuaRulesParams::Params& GetGameParams() { return gameParams; }
 
 	private:

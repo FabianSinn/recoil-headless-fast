@@ -132,6 +132,9 @@ public:
 	void UpdateHeightMapSynced(SRectangle rect);
 	void RemoveUnit(CUnit* unit, bool delayed = false);
 	void UpdateUnit(CUnit* unit, bool ignore = false);
+#ifdef HEADLESS_FAST
+	template<int TYPE> void UpdateUnitsFast(const std::vector<CUnit*>& activeUnits);
+#endif
 
 private:
 	//void PostLoad();

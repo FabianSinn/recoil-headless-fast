@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
 
 #include "LosMap.h"
 #include "LosHandler.h"
@@ -17,7 +19,15 @@ constexpr float LOS_BONUS_HEIGHT = 5.0f;
 
 static std::array<std::vector<float>, ThreadPool::MAX_THREADS> RADIUS_ISQRT_TABLES;
 
+#ifdef HEADLESS_FAST
+struct RaycastPrecalc {
+	float angle;
+	float bonus;
+};
+static std::array<std::vector<RaycastPrecalc>, ThreadPool::MAX_THREADS> RAYCAST_PRECALC_TABLES;
+#else
 static std::array<std::vector<float>, ThreadPool::MAX_THREADS> RAYCAST_ANGLE_TABLES;
+#endif
 static std::array<std::vector< char>, ThreadPool::MAX_THREADS> LOSRAY_SQUARE_TABLES; // visible squares per instance
 
 
@@ -436,8 +446,13 @@ void CLosMap::AddRaycast(SLosInstance* instance, int amount)
 		return;
 
 	// inform ReadMap when squares enter LoS
+#ifdef HEADLESS_FAST
+	const bool updateUnsyncedHeightMap = false;
+	(void)instance->allyteam;
+#else
 	const bool visibleInstanceSquares = (instance->allyteam >= 0 && (instance->allyteam == gu->myAllyTeam || gu->spectatingFullView));
 	const bool updateUnsyncedHeightMap = sendReadmapEvents && visibleInstanceSquares;
+#endif
 
 	if ((amount > 0) && updateUnsyncedHeightMap) {
 		for (const SLosInstance::RLE rle: losSquares) {
@@ -522,6 +537,37 @@ inline static constexpr size_t ToAngleMapIdx(const int2 p, const int radius)
 }
 
 
+#ifdef HEADLESS_FAST
+inline void CastLos(
+	float* prvAngle,
+	float* maxAngle,
+	const int2& off,
+	char* losRaySquares,
+	const RaycastPrecalc* raycastPrecalc,
+	int losRadius
+) {
+	RECOIL_DETAILED_TRACY_ZONE;
+	const size_t oidx = ToAngleMapIdx(off, losRadius);
+	const RaycastPrecalc rp = raycastPrecalc[oidx];
+
+	// angle to square is smaller than current max-angle, so not visible
+	if (rp.angle < *maxAngle) {
+		losRaySquares[oidx] = false;
+		return;
+	}
+
+	if (rp.angle < *prvAngle) {
+		const float angle = *prvAngle - rp.bonus;
+
+		if (rp.angle < (*maxAngle = angle)) {
+			losRaySquares[oidx] = false;
+			return;
+		}
+	}
+
+	*prvAngle = rp.angle;
+}
+#else
 inline void CastLos(
 	float* prvAngle,
 	float* maxAngle,
@@ -552,6 +598,7 @@ inline void CastLos(
 
 	*prvAngle = raycastAngles[oidx];
 }
+#endif
 
 
 void CLosMap::AddSquaresToInstance(SLosInstance* li, const std::vector<char>& losRaySquares) const
@@ -564,6 +611,65 @@ void CLosMap::AddSquaresToInstance(SLosInstance* li, const std::vector<char>& lo
 
 	auto& losSquares = li->squares;
 
+#ifdef HEADLESS_FAST
+	const int rowLen = 2 * radius + 1;
+
+	for (int y = -radius; y <= radius; ++y) {
+		SLosInstance::RLE rle = {MAP_SQUARE(pos + int2(-radius, y)), 0};
+
+		int x = 0;
+		for (; x + 8 <= rowLen; ) {
+			uint64_t chunk;
+			std::memcpy(&chunk, ptr + x, sizeof(chunk));
+
+			if (chunk == 0x0101010101010101ULL) {
+				rle.length += 8;
+				x += 8;
+				continue;
+			}
+
+			if (chunk == 0ULL) {
+				if (rle.length > 0) {
+					losSquares.push_back(rle);
+					rle.start += rle.length;
+					rle.length = 0;
+				}
+				rle.start += 8;
+				x += 8;
+				continue;
+			}
+
+			for (const int lim = x + 8; x < lim; ++x) {
+				if (ptr[x]) {
+					++rle.length;
+				} else {
+					if (rle.length > 0)
+						losSquares.push_back(rle);
+
+					rle.start  += (rle.length + 1);
+					rle.length  = 0;
+				}
+			}
+		}
+
+		for (; x < rowLen; ++x) {
+			if (ptr[x]) {
+				++rle.length;
+			} else {
+				if (rle.length > 0)
+					losSquares.push_back(rle);
+
+				rle.start  += (rle.length + 1);
+				rle.length  = 0;
+			}
+		}
+
+		if (rle.length > 0)
+			losSquares.push_back(rle);
+
+		ptr += rowLen;
+	}
+#else
 	for (int y = -radius; y <= radius; ++y) {
 		SLosInstance::RLE rle = {MAP_SQUARE(pos + int2(-radius, y)), 0};
 
@@ -582,6 +688,7 @@ void CLosMap::AddSquaresToInstance(SLosInstance* li, const std::vector<char>& lo
 		if (rle.length > 0)
 			losSquares.push_back(rle);
 	}
+#endif
 }
 
 
@@ -609,14 +716,23 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 	CLosTableHelper& helper = losTableHelpers[threadNum];
 
 	std::vector<char>& losRaySquares = LOSRAY_SQUARE_TABLES[threadNum];
+#ifdef HEADLESS_FAST
+	std::vector<RaycastPrecalc>& raycastPrecalc = RAYCAST_PRECALC_TABLES[threadNum];
+#else
 	std::vector<float>& raycastAngles = RAYCAST_ANGLE_TABLES[threadNum];
+#endif
 
 	helper.GenerateForLosSize(radius);
 
 	losRaySquares.clear();
 	losRaySquares.resize(Square((2 * radius) + 1), false);
+#ifdef HEADLESS_FAST
+	raycastPrecalc.clear();
+	raycastPrecalc.resize(Square((2 * radius) + 1), RaycastPrecalc{-1e8f, 0.0f});
+#else
 	raycastAngles.clear();
 	raycastAngles.resize(Square((2 * radius) + 1), -1e8);
+#endif
 
 
 	isqrtTableExpand((radius + 1) * (radius + 1), threadNum);
@@ -633,7 +749,11 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 
 		const size_t oidx = ToAngleMapIdx(int2(sx - pos.x, y), radius);
 
+#ifdef HEADLESS_FAST
+		RaycastPrecalc* raycastPrecalcPtr = &raycastPrecalc[oidx];
+#else
 		float* raycastAnglesPtr = &raycastAngles[oidx];
+#endif
 		char* losRaySquaresPtr = &losRaySquares[oidx];
 
 		int idx = MAP_SQUARE(int2(sx, y_));
@@ -643,7 +763,11 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 
 			if (off == int2(0, 0)) {
 				++idx;
+#ifdef HEADLESS_FAST
+				++raycastPrecalcPtr;
+#else
 				++raycastAnglesPtr;
+#endif
 				++losRaySquaresPtr;
 				continue;
 			}
@@ -651,7 +775,11 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 			const float invR = isqrtTableLookup(off.x*off.x + off.y*off.y, threadNum);
 			const float dh = std::max(0.0f, mipHeightMap[idx++]) - losHeight;
 
+#ifdef HEADLESS_FAST
+			*(raycastPrecalcPtr++) = {(dh + LOS_BONUS_HEIGHT) * invR, LOS_BONUS_HEIGHT * invR};
+#else
 			*(raycastAnglesPtr++) = (dh + LOS_BONUS_HEIGHT) * invR;
+#endif
 			*(losRaySquaresPtr++) = true;
 		}
 	});
@@ -660,6 +788,10 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 	losRaySquares[ToAngleMapIdx(int2(0, 0), radius)] = true;
 
 	const size_t numRays = helper.GetLosTableSize(radius);
+#ifdef HEADLESS_FAST
+	char* losRaySquaresData = losRaySquares.data();
+	const RaycastPrecalc* raycastPrecalcData = raycastPrecalc.data();
+#endif
 
 	for (size_t i = 0; i < numRays; ++i) {
 		float maxAngles[4] = {-1e7, -1e7, -1e7, -1e7};
@@ -670,10 +802,17 @@ void CLosMap::UnsafeLosAdd(SLosInstance* li) const
 		for (size_t n = 0; n < numSquares; n++) {
 			const int2 square = helper.GetLosTableRaySquare(radius, i, n);
 
+#ifdef HEADLESS_FAST
+			CastLos(&prvAngles[0], &maxAngles[0],       square              , losRaySquaresData, raycastPrecalcData, radius);
+			CastLos(&prvAngles[1], &maxAngles[1],      -square              , losRaySquaresData, raycastPrecalcData, radius);
+			CastLos(&prvAngles[2], &maxAngles[2], int2( square.y, -square.x), losRaySquaresData, raycastPrecalcData, radius);
+			CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y,  square.x), losRaySquaresData, raycastPrecalcData, radius);
+#else
 			CastLos(&prvAngles[0], &maxAngles[0],       square              , losRaySquares, raycastAngles, radius, threadNum);
 			CastLos(&prvAngles[1], &maxAngles[1],      -square              , losRaySquares, raycastAngles, radius, threadNum);
 			CastLos(&prvAngles[2], &maxAngles[2], int2( square.y, -square.x), losRaySquares, raycastAngles, radius, threadNum);
 			CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y,  square.x), losRaySquares, raycastAngles, radius, threadNum);
+#endif
 		}
 	}
 
@@ -696,14 +835,23 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 	CLosTableHelper& helper = losTableHelpers[threadNum];
 
 	std::vector< char>& losRaySquares = LOSRAY_SQUARE_TABLES[threadNum];
+#ifdef HEADLESS_FAST
+	std::vector<RaycastPrecalc>& raycastPrecalc = RAYCAST_PRECALC_TABLES[threadNum];
+#else
 	std::vector<float>& raycastAngles = RAYCAST_ANGLE_TABLES[threadNum];
+#endif
 
 	helper.GenerateForLosSize(radius);
 
 	losRaySquares.clear();
 	losRaySquares.resize(Square((2 * radius) + 1), false);
+#ifdef HEADLESS_FAST
+	raycastPrecalc.clear();
+	raycastPrecalc.resize(Square((2 * radius) + 1), RaycastPrecalc{-1e8f, 0.0f});
+#else
 	raycastAngles.clear();
 	raycastAngles.resize(Square((2 * radius) + 1), -1e8);
+#endif
 
 
 	const SRectangle safeRect(0, 0, size.x, size.y);
@@ -722,7 +870,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 
 			const size_t oidx = ToAngleMapIdx(int2(sx - pos.x, y), radius);
 
+#ifdef HEADLESS_FAST
+			RaycastPrecalc* raycastPrecalcPtr = &raycastPrecalc[oidx];
+#else
 			float* raycastAnglesPtr = &raycastAngles[oidx];
+#endif
 			char* losRaySquaresPtr = &losRaySquares[oidx];
 
 			int idx = MAP_SQUARE(int2(sx, y_));
@@ -732,7 +884,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 
 				if (off == int2(0, 0)) {
 					++idx;
+#ifdef HEADLESS_FAST
+					++raycastPrecalcPtr;
+#else
 					++raycastAnglesPtr;
+#endif
 					++losRaySquaresPtr;
 					continue;
 				}
@@ -740,7 +896,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				const float invR = isqrtTableLookup(off.x*off.x + off.y*off.y, threadNum);
 				const float dh = std::max(0.0f, mipHeightMap[idx++]) - losHeight;
 
+#ifdef HEADLESS_FAST
+				*(raycastPrecalcPtr++) = {(dh + LOS_BONUS_HEIGHT) * invR, LOS_BONUS_HEIGHT * invR};
+#else
 				*(raycastAnglesPtr++) = (dh + LOS_BONUS_HEIGHT) * invR;
+#endif
 				*(losRaySquaresPtr++) = true;
 			}
 		}
@@ -749,6 +909,10 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 
 	// Cast the Rays
 	const size_t numRays = helper.GetLosTableSize(radius);
+#ifdef HEADLESS_FAST
+	char* losRaySquaresData = losRaySquares.data();
+	const RaycastPrecalc* raycastPrecalcData = raycastPrecalc.data();
+#endif
 
 	if (safeRect.Inside(pos)) {
 		losRaySquares[ToAngleMapIdx(int2(0, 0), radius)] = true;
@@ -765,7 +929,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				if (!safeRect.Inside(pos + square))
 					break;
 
+#ifdef HEADLESS_FAST
+				CastLos(&prvAngles[0], &maxAngles[0],  square,                   losRaySquaresData, raycastPrecalcData, radius);
+#else
 				CastLos(&prvAngles[0], &maxAngles[0],  square,                   losRaySquares, raycastAngles, radius, threadNum);
+#endif
 			}
 			for (size_t n = 0; n < numSquares; n++) {
 				const int2 square = helper.GetLosTableRaySquare(radius, i, n);
@@ -773,7 +941,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				if (!safeRect.Inside(pos - square))
 					break;
 
+#ifdef HEADLESS_FAST
+				CastLos(&prvAngles[1], &maxAngles[1], -square,                   losRaySquaresData, raycastPrecalcData, radius);
+#else
 				CastLos(&prvAngles[1], &maxAngles[1], -square,                   losRaySquares, raycastAngles, radius, threadNum);
+#endif
 			}
 			for (size_t n = 0; n < numSquares; n++) {
 				const int2 square = helper.GetLosTableRaySquare(radius, i, n);
@@ -781,7 +953,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				if (!safeRect.Inside(pos + int2(square.y, -square.x)))
 					break;
 
+#ifdef HEADLESS_FAST
+				CastLos(&prvAngles[2], &maxAngles[2], int2(square.y, -square.x), losRaySquaresData, raycastPrecalcData, radius);
+#else
 				CastLos(&prvAngles[2], &maxAngles[2], int2(square.y, -square.x), losRaySquares, raycastAngles, radius, threadNum);
+#endif
 			}
 			for (size_t n = 0; n < numSquares; n++) {
 				const int2 square = helper.GetLosTableRaySquare(radius, i, n);
@@ -789,7 +965,11 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				if (!safeRect.Inside(pos + int2(-square.y, square.x)))
 					break;
 
+#ifdef HEADLESS_FAST
+				CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y, square.x), losRaySquaresData, raycastPrecalcData, radius);
+#else
 				CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y, square.x), losRaySquares, raycastAngles, radius, threadNum);
+#endif
 			}
 		}
 	} else {
@@ -804,16 +984,32 @@ void CLosMap::SafeLosAdd(SLosInstance* li) const
 				const int2 square = helper.GetLosTableRaySquare(radius, i, n);
 
 				if (safeRect.Inside(pos + square))
+#ifdef HEADLESS_FAST
+					CastLos(&prvAngles[0], &maxAngles[0],  square,                   losRaySquaresData, raycastPrecalcData, radius);
+#else
 					CastLos(&prvAngles[0], &maxAngles[0],  square,                   losRaySquares, raycastAngles, radius, threadNum);
+#endif
 
 				if (safeRect.Inside(pos - square))
+#ifdef HEADLESS_FAST
+					CastLos(&prvAngles[1], &maxAngles[1], -square,                   losRaySquaresData, raycastPrecalcData, radius);
+#else
 					CastLos(&prvAngles[1], &maxAngles[1], -square,                   losRaySquares, raycastAngles, radius, threadNum);
+#endif
 
 				if (safeRect.Inside(pos + int2(square.y, -square.x)))
+#ifdef HEADLESS_FAST
+					CastLos(&prvAngles[2], &maxAngles[2], int2(square.y, -square.x), losRaySquaresData, raycastPrecalcData, radius);
+#else
 					CastLos(&prvAngles[2], &maxAngles[2], int2(square.y, -square.x), losRaySquares, raycastAngles, radius, threadNum);
+#endif
 
 				if (safeRect.Inside(pos + int2(-square.y, square.x)))
+#ifdef HEADLESS_FAST
+					CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y, square.x), losRaySquaresData, raycastPrecalcData, radius);
+#else
 					CastLos(&prvAngles[3], &maxAngles[3], int2(-square.y, square.x), losRaySquares, raycastAngles, radius, threadNum);
+#endif
 			}
 		}
 	}

@@ -82,6 +82,24 @@ void CWorldDrawer::InitPost() const
 {
 	char buf[512] = {0};
 
+#ifdef HEADLESS_FAST
+	// Keep modelLoader metadata lazy-loadable for synced piece/aim heights;
+	// skip all GPU/terrain/grass/decal/shadow/water rendering setup.
+	CModelsLock::SetThreadSafety(false);
+	{
+		auto lock = CLoadLock::GetUniqueLock();
+		IInfoTextureHandler::Create();
+		inMapDrawerView = new CInMapDrawView();
+		pathDrawer = IPathDrawer::GetInstance();
+		DepthBufferCopy::Init();
+		IGroundDecalDrawer::Init();
+		CProjectileDrawer::InitStatic();
+		CUnitDrawer::InitStatic();
+		NanoParticles::Renderer::InitStatic();
+		ISky::GetSky()->SetupFog();
+	}
+	return;
+#endif
 	CModelsLock::SetThreadSafety(true);
 	const bool preloadMode = configHandler->GetBool("PreloadModels");
 	{

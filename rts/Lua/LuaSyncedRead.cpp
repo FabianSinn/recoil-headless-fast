@@ -718,6 +718,24 @@ static int PushRulesParams(lua_State* L, const char* caller,
 {
 	lua_createtable(L, 0, params.size());
 
+#ifdef HEADLESS_FAST
+	for (size_t i = 0, n = params.keys.size(); i < n; ++i) {
+		const std::string& name = LuaRulesParams::FastParams::KeyName(params.keys[i]);
+		const LuaRulesParams::Param& param = params.values[i];
+		if (!(param.los & losStatus))
+			continue;
+
+		std::visit ([L, &name](auto&& value) {
+			using T = std::decay_t <decltype(value)>;
+			if constexpr (std::is_same_v <T, float>)
+				LuaPushNamedNumber(L, name, value);
+			else if constexpr (std::is_same_v <T, bool>)
+				LuaPushNamedBool(L, name, value);
+			else if constexpr (std::is_same_v <T, std::string>)
+				LuaPushNamedString(L, name, value);
+		}, param.value);
+	}
+#else
 	for (const auto& it: params) {
 		const std::string& name = it.first;
 		const LuaRulesParams::Param& param = it.second;
@@ -734,6 +752,7 @@ static int PushRulesParams(lua_State* L, const char* caller,
 				LuaPushNamedString(L, name, value);
 		}, param.value);
 	}
+#endif
 
 	return 1;
 }
@@ -743,12 +762,22 @@ static int GetRulesParam(lua_State* L, const char* caller, int index,
                           const LuaRulesParams::Params& params,
                           const int& losStatus)
 {
+#ifdef HEADLESS_FAST
+	size_t keyLen = 0;
+	const char* keyPtr = luaL_checklstring(L, index, &keyLen);
+	const LuaRulesParams::Param* paramPtr = params.Find(std::string_view(keyPtr, keyLen));
+	if (paramPtr == nullptr)
+		return 0;
+
+	const LuaRulesParams::Param& param = *paramPtr;
+#else
 	const std::string& key = luaL_checkstring(L, index);
 	const auto it = params.find(key);
 	if (it == params.end())
 		return 0;
 
 	const LuaRulesParams::Param& param = it->second;
+#endif
 	if (!(param.los & losStatus))
 		return 0;
 
@@ -8055,7 +8084,7 @@ int LuaSyncedRead::GetTerrainTypeData(lua_State* L)
 int LuaSyncedRead::GetGrass(lua_State* L)
 {
 	const float3 pos(luaL_checkfloat(L, 1), 0.0f, luaL_checkfloat(L, 2));
-	lua_pushnumber(L, grassDrawer->GetGrass(pos.cClampInBounds()));
+	lua_pushnumber(L, (grassDrawer != nullptr) ? grassDrawer->GetGrass(pos.cClampInBounds()) : static_cast<unsigned char>(-1));
 	return 1;
 }
 

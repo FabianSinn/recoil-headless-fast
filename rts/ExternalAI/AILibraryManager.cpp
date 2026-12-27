@@ -19,6 +19,7 @@
 #include "System/FileSystem/DataDirsAccess.h"
 #include "System/FileSystem/FileQueryFlags.h"
 #include "System/FileSystem/FileSystem.h"
+#include <cassert>
 #include "System/FileSystem/SimpleParser.h" // for Split()
 
 #include <climits>

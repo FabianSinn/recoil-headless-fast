@@ -5,6 +5,23 @@ remove_flag("-fsignaling-nans")
 
 INCLUDE_DIRECTORIES(BEFORE ../streflop include)
 
+if (HEADLESS_FAST_LUAJIT)
+	find_path(LUAJIT_INCLUDE_DIR luajit-2.1/luajit.h
+		HINTS /opt/homebrew/opt/luajit/include /usr/local/opt/luajit/include /usr/include
+		REQUIRED)
+	find_library(LUAJIT_LIBRARY
+		NAMES libluajit-5.1.a luajit-5.1 luajit
+		HINTS /opt/homebrew/opt/luajit/lib /usr/local/opt/luajit/lib /usr/lib
+		REQUIRED)
+	message(STATUS "HEADLESS_FAST_LUAJIT: include=${LUAJIT_INCLUDE_DIR} lib=${LUAJIT_LIBRARY}")
+	ADD_LIBRARY(lua STATIC EXCLUDE_FROM_ALL "include/LuaUser.cpp")
+	if (ENABLE_STREFLOP)
+		TARGET_LINK_LIBRARIES(lua PUBLIC ${LUAJIT_LIBRARY} streflop)
+	else ()
+		TARGET_LINK_LIBRARIES(lua PUBLIC ${LUAJIT_LIBRARY})
+	endif ()
+	target_include_directories(lua PUBLIC include ${LUAJIT_INCLUDE_DIR})
+else ()
 SET(luaSources
 		"src/lapi.cpp"
 		"src/lauxlib.cpp"
@@ -62,3 +79,4 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 		-Wno-empty-body
 	)
 endif()
+endif ()

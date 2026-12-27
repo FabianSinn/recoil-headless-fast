@@ -28,6 +28,10 @@
 #include "Sim/MoveTypes/MoveDefHandler.h"
 #include "Sim/MoveTypes/MoveMath/MoveMath.h"
 #include "Sim/Objects/SolidObject.h"
+#ifdef HEADLESS_FAST
+#include "Sim/Units/Unit.h"
+#include "Sim/Units/UnitHandler.h"
+#endif
 #include "System/Config/ConfigHandler.h"
 #include "System/FileSystem/ArchiveScanner.h"
 #include "System/FileSystem/FileSystem.h"
@@ -401,6 +405,9 @@ void QTPFS::PathManager::Load() {
 
 	pathCache.Init(numMoveDefs);
 	nodeLayers.resize(numMoveDefs);
+#ifdef HEADLESS_FAST
+	layerActivated.assign(numMoveDefs, 0);
+#endif
 
 	InitRootSize(MAP_RECTANGLE);
 
@@ -699,6 +706,20 @@ void QTPFS::PathManager::InitNodeLayer(unsigned int layerNum, const SRectangle& 
 
 // __FORCE_ALIGN_STACK__
 
+#ifdef HEADLESS_FAST
+void QTPFS::PathManager::ActivateLayer(unsigned int layerNum) {
+	if (!IsFinalized() || layerNum >= layerActivated.size() || layerActivated[layerNum])
+		return;
+	layerActivated[layerNum] = 1;
+	SRectangle rect(0, 0, 0, 0);
+	const int curThread = ThreadPool::GetThreadNum();
+	auto& dmgQueue = nodeLayersMapDamageTrack.mapChangeTrackers[layerNum].damageQueue;
+	while (!dmgQueue.empty()) {
+		UpdateNodeLayer(layerNum, rect, curThread);
+	}
+}
+#endif
+
 // called in the non-staggered (#ifndef QTPFS_STAGGERED_LAYER_UPDATES)
 // layer update scheme and during initialization; see ::TerrainChange
 void QTPFS::PathManager::UpdateNodeLayer(unsigned int layerNum, const SRectangle& rect, int currentThread) {
@@ -861,9 +882,19 @@ void QTPFS::PathManager::Update() {
 		};
 
 		SRectangle rect(0,0,0,0);
+#ifdef HEADLESS_FAST
+		for (const CUnit* u : unitHandler.GetActiveUnits()) {
+			if (u->moveDef != nullptr)
+				ActivateLayer(u->moveDef->pathType);
+		}
+#endif
 		for_mt(0, nodeLayers.size(), [this, &rect, &numBlocksToUpdate](const int index) {
 			int curThread = ThreadPool::GetThreadNum();
 			int layerNum = nodeLayerUpdatePriorityOrder[index];
+#ifdef HEADLESS_FAST
+			if (layerNum < static_cast<int>(layerActivated.size()) && !layerActivated[layerNum])
+				return;
+#endif
 			int blocksToUpdate = numBlocksToUpdate(layerNum);
 			for (int i = 0; i < blocksToUpdate; ++i) { UpdateNodeLayer(layerNum, rect, curThread); }
 		});
@@ -958,6 +989,9 @@ bool QTPFS::PathManager::InitializeSearch(entt::basic_registry<QTPFS::entity> &r
 	int pathType = search->GetPathType();
 
 	assert(pathType < nodeLayers.size());
+#ifdef HEADLESS_FAST
+	ActivateLayer(pathType);
+#endif
 	NodeLayer& nodeLayer = nodeLayers[pathType];
 
 	QTPFS::entity pathEntity = (QTPFS::entity)search->GetID();

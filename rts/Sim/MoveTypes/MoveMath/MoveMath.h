@@ -111,6 +111,9 @@ public:
 	static BlockType RangeIsBlockedHashedMt(int xmin, int xmax, int zmin, int zmax, const MoveTypes::CheckCollisionQuery* collider, int magicNumber, int thread = 0);
 
 	static void FloodFillRangeIsBlocked(const MoveDef& moveDef, const CSolidObject* collider, const SRectangle& areaToSample, std::vector<std::uint8_t>& results, int thread);
+#ifdef HEADLESS_FAST
+	static void FillRectSpeedMods(const MoveDef& moveDef, const SRectangle& r, const std::uint8_t* blockedMask, float* out);
+#endif
 
 	static bool RangeHasExitOnly(int xmin, int xmax, int zmin, int zmax, const ObjectCollisionMapHelper& object);
 

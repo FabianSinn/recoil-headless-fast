@@ -82,6 +82,7 @@ CSMFReadMap::CSMFReadMap(const std::string& mapName): CEventClient("[CSMFReadMap
 	LoadHeightMap();
 	CReadMap::Initialize();
 
+#ifndef HEADLESS_FAST
 	ConfigureTexAnisotropyLevels();
 	{
 		auto lock = CLoadLock::GetUniqueLock();
@@ -97,6 +98,7 @@ CSMFReadMap::CSMFReadMap(const std::string& mapName): CEventClient("[CSMFReadMap
 		CreateHeightMapTex();
 		CreateShadingGL();
 	}
+#endif
 
 	mapFile.ReadFeatureInfo();
 }
@@ -760,7 +762,8 @@ void CSMFReadMap::UpdateVisNormalsAndShadingTexture(const SRectangle& update)
 
 void CSMFReadMap::SunChanged()
 {
-	groundDrawer->SunChanged();
+	if (groundDrawer != nullptr)
+		groundDrawer->SunChanged();
 }
 
 
@@ -1022,7 +1025,8 @@ bool CSMFReadMap::SetLuaTexture(const MapTextureData& td) {
 		} break;
 	}
 
-	groundDrawer->UpdateRenderState();
+	if (groundDrawer != nullptr)
+		groundDrawer->UpdateRenderState();
 	return true;
 }
 

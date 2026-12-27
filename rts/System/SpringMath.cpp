@@ -47,7 +47,7 @@ void SpringMath::Init()
 	}
 #endif
 
-#if STREFLOP_ENABLED
+#if STREFLOP_ENABLED && !defined(HEADLESS_FAST)
 	if (checksum == HEADING_CHECKSUM)
 		return;
 

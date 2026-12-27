@@ -376,8 +376,14 @@ void CUnitHandler::SlowUpdateUnits()
 			unit->SlowUpdateWeapons();
 			unit->SanityCheck();
 
-			if (!unit->isDead && unit->localModel.GetBoundariesNeedsRecalc())
+			if (!unit->isDead && unit->localModel.GetBoundariesNeedsRecalc()) {
+#ifdef HEADLESS_FAST
+				if (unit->collisionVolume.DefaultToPieceTree())
+					updateBoundingVolumeList.emplace_back(unit);
+#else
 				updateBoundingVolumeList.emplace_back(unit);
+#endif
+			}
 		}
 	}
 	// Since the bounding volumes are calculated from the maximum piecematrix-offset piece vertices

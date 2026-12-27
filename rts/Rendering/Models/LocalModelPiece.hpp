@@ -23,6 +23,7 @@ struct LocalModelPiece
 
 	LocalModelPiece()
 		: dirty(true)
+		, matDirty(true)
 		, wasUpdated{ true }
 		, noInterpolation { false }
 	{}
@@ -109,6 +110,7 @@ private:
 
 	mutable std::array<bool, 3> noInterpolation; // rotate, move, scale
 	mutable bool dirty;
+	mutable bool matDirty;
 
 	Transform prevModelSpaceTra;
 

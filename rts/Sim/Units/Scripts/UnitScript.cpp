@@ -200,6 +200,48 @@ void CUnitScript::TickAllAnims(int deltaTime)
 {
 	ZoneScoped;
 
+#ifdef HEADLESS_FAST
+	auto cmp = [](const AnimInfo& lhs, const AnimInfo& rhs) {
+		if (lhs.piece != rhs.piece) return lhs.piece < rhs.piece;
+		if (lhs.animType != rhs.animType) return lhs.animType < rhs.animType;
+		return lhs.axis < rhs.axis;
+	};
+	const size_t numAnims = anims.size();
+	if (numAnims > 1 && !std::is_sorted(anims.begin(), anims.end(), cmp)) {
+		if (numAnims <= 24) {
+			for (size_t i = 1; i < numAnims; ++i) {
+				AnimInfo key = anims[i];
+				size_t j = i;
+				while (j > 0 && cmp(key, anims[j - 1])) {
+					anims[j] = anims[j - 1];
+					--j;
+				}
+				anims[j] = key;
+			}
+		} else {
+			std::sort(anims.begin(), anims.end(), cmp);
+		}
+	}
+
+	const int tickRate = 1000 / deltaTime;
+	doneAnims.clear();
+
+	for (auto& ai : anims) {
+		LocalModelPiece& lmp = *pieces[ai.piece];
+		bool finished = false;
+		switch (ai.animType) {
+			case ATurn:  finished = TickTurnAnim(tickRate, lmp, ai);  break;
+			case ASpin:  finished = TickSpinAnim(tickRate, lmp, ai);  break;
+			case AMove:  finished = TickMoveAnim(tickRate, lmp, ai);  break;
+			case AScale: finished = TickScaleAnim(tickRate, lmp, ai); break;
+			default: break;
+		}
+		if ((ai.done |= finished) && ai.hasWaiting)
+			doneAnims.emplace_back(ai);
+	}
+
+	anims.erase(std::remove_if(anims.begin(), anims.end(), [](const auto& ai) { return ai.done; }), anims.end());
+#else
 	// optimize the memory access patterns of the procedure below
 	std::sort(anims.begin(), anims.end(), [](const auto& lhs, const auto& rhs) {
 		return std::tie(lhs.piece, lhs.animType, lhs.axis) < std::tie(rhs.piece, rhs.animType, rhs.axis);
@@ -222,10 +264,14 @@ void CUnitScript::TickAllAnims(int deltaTime)
 		}
 
 		// checksum all anims (live + done)
+#if defined(SYNCCHECK) || defined(SYNCDEBUG) || !defined(HEADLESS_FAST)
 		checksum = spring::LiteHash(ai, checksum);
+#endif
 	}
 
 	spring::VectorEraseIfAll(anims, [](const auto& ai) { return ai.done; });
+#endif
+#ifndef HEADLESS_FAST
 #if 1
 	// BFS pass
 	std::deque<std::pair<LocalModelPiece*, Transform>> q;
@@ -273,6 +319,7 @@ void CUnitScript::TickAllAnims(int deltaTime)
 		if (p) assert(!p->GetDirty());
 	}
 #endif // _DEBUG
+#endif // !HEADLESS_FAST
 
 }
 
@@ -453,9 +500,24 @@ void CUnitScript::AddAnim(AnimType type, int piece, int axis, float speed, float
 }
 
 
+#ifdef HEADLESS_FAST
+#include <cstdlib>
+static bool HeadlessStripCosmetics() {
+	static const bool v = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	return v;
+}
+#endif
+
 void CUnitScript::Spin(int piece, int axis, float speed, float accel)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	if (HeadlessStripCosmetics())
+		return;
+#endif
 	auto animInfoIt = FindAnim(ASpin, piece, axis);
 
 	// if we are already spinning, we may have to decelerate to the new speed
@@ -486,6 +548,10 @@ void CUnitScript::Spin(int piece, int axis, float speed, float accel)
 void CUnitScript::StopSpin(int piece, int axis, float decel)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	if (HeadlessStripCosmetics())
+		return;
+#endif
 	auto animInfoIt = FindAnim(ASpin, piece, axis);
 
 	if (decel <= 0.0f) {
@@ -597,6 +663,10 @@ void CUnitScript::SetVisibility(int piece, bool visible)
 bool CUnitScript::EmitSfx(int sfxType, int sfxPiece)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	if (HeadlessStripCosmetics() && (sfxType & (SFX_FIRE_WEAPON | SFX_DETONATE_WEAPON)) == 0)
+		return true;
+#endif
 #ifndef _CONSOLE
 	auto* p = SafeGetPiece(sfxPiece);
 	if (!p) {
@@ -892,6 +962,10 @@ bool CUnitScript::NeedsWait(AnimType type, int piece, int axis)
 void CUnitScript::Explode(int piece, int flags)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	if (HeadlessStripCosmetics())
+		return;
+#endif
 	auto* p = SafeGetPiece(piece);
 	if (!p) {
 		ShowUnitScriptError("[US::Explode] invalid script piece index");
@@ -1229,7 +1303,10 @@ int CUnitScript::GetUnitVal(int val, int p1, int p2, int p3, int p4)
 		if (shield == nullptr)
 			return -1;
 
-		return int(static_cast<const CPlasmaRepulser*>(shield)->GetCurPower() * float(COBSCALE));
+		// Guard float->int overflow when curPower >= 32768 (curPower * COBSCALE >= 2^31)
+		// to match x86_64 cvttss2si INT_MIN semantics instead of ARM64 fcvtzs saturation.
+		const float scaledPower = static_cast<const CPlasmaRepulser*>(shield)->GetCurPower() * float(COBSCALE);
+		return (scaledPower >= -2147483648.0f && scaledPower < 2147483648.0f) ? int(scaledPower) : (-2147483647 - 1);
 	} break;
 
 	case STEALTH: {

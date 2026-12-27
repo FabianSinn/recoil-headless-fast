@@ -5,6 +5,18 @@
 */
 
 
+#ifdef HEADLESS_FAST_LUAJIT
+#ifndef SPRING_LUAJIT_SHIM_LUACONF_H
+#define SPRING_LUAJIT_SHIM_LUACONF_H
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <luajit-2.1/luaconf.h>
+#ifdef __cplusplus
+}
+#endif
+#endif /* SPRING_LUAJIT_SHIM_LUACONF_H */
+#else
 #ifndef lconfig_h
 #define lconfig_h
 
@@ -595,8 +607,14 @@
 
 /* this option always works, but may be slow */
 #else
-	#define lua_number2int(i, d)        ((i) = (int)(d))
-	#define lua_number2integer(i, d)    ((i) = (lua_Integer)(d))
+	/* Avoid C/C++ UB on out-of-range float->int conversions (e.g. NaN, +/-inf,
+	 * >= 2^31). Match x86_64 cvttss2si/cvttsd2si INT_MIN semantics so ARM64
+	 * (where fcvtzs saturates to INT_MAX / 0) stays in sync with x86_64 clients. */
+	static inline int lua_spring_number2int(LUA_NUMBER d) {
+		return (d >= -2147483648.0 && d < 2147483648.0) ? (int)(d) : (-2147483647 - 1);
+	}
+	#define lua_number2int(i, d)        ((i) = lua_spring_number2int(d))
+	#define lua_number2integer(i, d)    ((i) = (lua_Integer)lua_spring_number2int(d))
 
 #endif
 
@@ -752,8 +770,13 @@
 	// But not a group of them, so it's possible that multiple threads modify the stack of a single lua_State and breaking each other.
 	// Solution might be to use coroutines for each c++ thread, cause they got their own stacks and so cannot break each other.
 	//#define luai_userstateyield(L,n)	LuaMutexYield(L)
+#if (ENABLE_USERSTATE_LOCKS != 0) && !defined(HEADLESS_FAST)
 	#define lua_lock(L)			LuaMutexLock(L)
 	#define lua_unlock(L)			LuaMutexUnlock(L)
+#else
+	#define lua_lock(L)			((void)0)
+	#define lua_unlock(L)			((void)0)
+#endif
 #else
 	#define luai_userstateopen(L)		((void)L)
 	#define luai_userstateclose(L)		((void)L)
@@ -793,6 +816,6 @@
 */
 
 
-
-#endif
+#endif /* lconfig_h */
+#endif /* HEADLESS_FAST_LUAJIT */
 

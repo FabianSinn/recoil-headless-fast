@@ -397,6 +397,12 @@ namespace Watchdog
 		const int hangTimeoutSecs = configHandler->GetInt("HangTimeout");
 
 		// HangTimeout = -1 to force disable hang detection
+#ifdef HEADLESS_FAST
+		if (true) {
+			LOG("[WatchDog::%s] disabled (HEADLESS_FAST)", __func__);
+			return;
+		}
+#endif
 		if (hangTimeoutSecs <= 0) {
 			LOG("[WatchDog::%s] disabled", __func__);
 			return;

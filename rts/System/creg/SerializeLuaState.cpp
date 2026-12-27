@@ -1,6 +1,17 @@
 /* This file is part of the Spring engine (GPL v2 or later), see LICENSE.html */
 #include "SerializeLuaState.h"
 
+#ifdef HEADLESS_FAST_LUAJIT
+namespace creg {
+	void SerializeLuaState(creg::ISerializer*, lua_State**) {}
+	void SerializeLuaThread(creg::ISerializer*, lua_State**) {}
+	void RegisterCFunction(const char*, lua_CFunction) {}
+	void AutoRegisterCFunctions(const std::string&, lua_State*) {}
+	void UnregisterAllCFunctions() {}
+	void CopyLuaContext(lua_State*) {}
+}
+#else
+
 #include "VarTypes.h"
 
 #ifndef UNIT_TEST
@@ -1198,3 +1209,4 @@ void CopyLuaContext(lua_State* L)
 	luaContext.SetContext(G(L)->ud, G(L)->frealloc, G(L)->panic);
 }
 }
+#endif // HEADLESS_FAST_LUAJIT

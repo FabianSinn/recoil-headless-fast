@@ -5,6 +5,22 @@
 */
 
 
+#ifdef HEADLESS_FAST_LUAJIT
+#ifndef SPRING_LUAJIT_SHIM_LUALIB_H
+#define SPRING_LUAJIT_SHIM_LUALIB_H
+#include "lua.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <luajit-2.1/lualib.h>
+#ifdef __cplusplus
+}
+#endif
+#ifndef lua_assert
+#define lua_assert(x) ((void)0)
+#endif
+#endif /* SPRING_LUAJIT_SHIM_LUALIB_H */
+#else
 #ifndef lualib_h
 #define lualib_h
 
@@ -49,5 +65,5 @@ LUALIB_API void (luaL_openlibs) (lua_State *L);
 #define lua_assert(x)	((void)0)
 #endif
 
-
-#endif
+#endif /* lualib_h */
+#endif /* HEADLESS_FAST_LUAJIT */

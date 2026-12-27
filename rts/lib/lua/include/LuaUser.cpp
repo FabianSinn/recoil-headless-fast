@@ -254,6 +254,29 @@ void spring_lua_alloc_log_error(const luaContextData* lcd)
 
 void* spring_lua_alloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
+#ifdef HEADLESS_FAST
+	luaContextData* lcd = static_cast<luaContextData*>(ud);
+	LuaMemPool* lmp = lcd->memPool;
+
+	if (nsize >= osize) {
+		const size_t delta = nsize - osize;
+		const uint64_t newTotal = gLuaAllocState.allocedBytes.fetch_add(delta, std::memory_order_relaxed) + delta;
+		if (delta > 0 && newTotal > SLuaAllocLimit::MAX_ALLOC_BYTES) {
+			gLuaAllocState.allocedBytes.fetch_sub(delta, std::memory_order_relaxed);
+			spring_lua_alloc_log_error(lcd);
+			return nullptr;
+		}
+	} else {
+		gLuaAllocState.allocedBytes.fetch_sub(osize - nsize, std::memory_order_relaxed);
+	}
+
+	if (nsize == 0) {
+		lmp->Free(ptr, osize);
+		return nullptr;
+	}
+
+	return lmp->Realloc(ptr, nsize, osize);
+#else
 	luaContextData* lcd = static_cast<luaContextData*>(ud);
 	SLuaAllocState* las = &lcd->allocState;
 	LuaMemPool* lmp = lcd->memPool;
@@ -296,6 +319,7 @@ void* spring_lua_alloc(void* ud, void* ptr, size_t osize, size_t nsize)
 	las->numLuaAllocs += 1;
 
 	return mem;
+#endif
 }
 
 void spring_lua_alloc_get_stats(SLuaAllocState* state)
@@ -490,8 +514,8 @@ void spring_lua_ftoa(float f, char* buf, int precision)
 	static constexpr int MAX_DIGITS = 10;
 	static_assert(MAX_DIGITS > 6, "must have enough room for at least 1.0e+23");
 
-	// get rid of integers
-	int x = f;
+	// get rid of integers (guard float->int overflow to match x86_64 cvttss2si on ARM64)
+	int x = (f >= -2147483648.0f && f < 2147483648.0f) ? int(f) : (-2147483647 - 1);
 	if (float(x) == f) {
 		sprintf(buf, "%i", x);
 

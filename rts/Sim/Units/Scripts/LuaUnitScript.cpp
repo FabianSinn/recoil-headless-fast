@@ -1426,6 +1426,20 @@ int CLuaUnitScript::EmitSfx(lua_State* L)
 	if (activeScript == nullptr)
 		return 0;
 
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics) {
+		if (!lua_isnumber(L, 2))
+			return 0; // named CEG string -> visual only
+		const int t = luaL_checkint(L, 2);
+		if ((t & (SFX_FIRE_WEAPON | SFX_DETONATE_WEAPON)) == 0)
+			return 0;
+	}
+#endif
+
 	// note: the arguments are reversed compared to the C++ (and COB?) function
 	const int piece = luaL_checkint(L, 1) - 1;
 	const int type = lua_isnumber(L, 2)? luaL_checkint(L, 2): (explGenHandler.LoadCustomGeneratorID(lua_tostring(L, 2)) | SFX_GLOBAL);

@@ -206,12 +206,19 @@ static float getRulesParamFloatValueByName(
 	const char* rulesParamName,
 	float defaultValue
 ) {
+#ifdef HEADLESS_FAST
+	const LuaRulesParams::Param* paramPtr = params.FindCStr(rulesParamName);
+	if (paramPtr == nullptr)
+		return defaultValue;
+	const LuaRulesParams::Param& param = *paramPtr;
+#else
 	const std::string key(rulesParamName);
 	const auto it = params.find(key);
 	if (it == params.end())
 		return defaultValue;
 
 	const LuaRulesParams::Param& param = it->second;
+#endif
 	if (!modParamIsVisible(param, losMask))
 		return defaultValue;
 
@@ -229,6 +236,16 @@ static const char* getRulesParamStringValueByName(
 	const char* rulesParamName,
 	const char* defaultValue
 ) {
+#ifdef HEADLESS_FAST
+	if (rulesParamName == nullptr)
+		return defaultValue;
+	const LuaRulesParams::Param* paramPtr = params.Find(std::string_view(rulesParamName));
+	if (paramPtr == nullptr)
+		return defaultValue;
+	const LuaRulesParams::Param& param = *paramPtr;
+	if (!modParamIsVisible(param, losMask))
+		return defaultValue;
+#else
 	const std::string key(rulesParamName);
 	const auto it = params.find(key);
 	if (it == params.end())
@@ -237,6 +254,7 @@ static const char* getRulesParamStringValueByName(
 	const LuaRulesParams::Param& param = it->second;
 	if (!modParamIsVisible(it->second, losMask))
 		return defaultValue;
+#endif
 
 	if (!std::holds_alternative <std::string> (param.value))
 		return defaultValue;
@@ -4765,7 +4783,12 @@ EXPORT(bool) skirmishAiCallback_Unit_Weapon_isShieldEnabled(int skirmishAIId, in
 	if ((size_t)weaponId >= unit->weapons.size()) {
 		shield = static_cast<const CPlasmaRepulser*>(unit->shieldWeapon);
 	} else {
+#ifdef HEADLESS_FAST
+		const CWeapon* w = unit->weapons[weaponId];
+		shield = (w != nullptr && w->weaponDef->isShield) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
+#else
 		shield = dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId]);
+#endif
 	}
 
 	if (shield == nullptr)
@@ -4785,7 +4808,12 @@ EXPORT(float) skirmishAiCallback_Unit_Weapon_getShieldPower(int skirmishAIId, in
 	if ((size_t)weaponId >= unit->weapons.size()) {
 		shield = static_cast<const CPlasmaRepulser*>(unit->shieldWeapon);
 	} else {
+#ifdef HEADLESS_FAST
+		const CWeapon* w = unit->weapons[weaponId];
+		shield = (w != nullptr && w->weaponDef->isShield) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
+#else
 		shield = dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId]);
+#endif
 	}
 
 	if (shield == nullptr)

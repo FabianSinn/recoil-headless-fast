@@ -66,6 +66,7 @@
 #include "System/ScopedResource.h"
 #include "System/EventHandler.h"
 #include "System/Exceptions.h"
+#include "System/ForkServer.h"
 #include "System/GlobalConfig.h"
 #include "System/SpringMath.h"
 #include "System/MsgStrings.h"
@@ -149,6 +150,7 @@ DEFINE_string   (config,                                   "",    "Exclusive con
 DEFINE_bool     (isolation,                                false, "Limit the data-dir (games & maps) scanner to one directory");
 DEFINE_string_EX(isolation_dir,      "isolation-dir",      "",    "Specify the isolation-mode data-dir (see --isolation)");
 DEFINE_string_EX(write_dir,          "write-dir",          "",    "Specify where Spring writes to.");
+DEFINE_string_EX(fork_server,        "fork-server",        "",    "Control directory for single-threaded CoW fork template server");
 DEFINE_string   (game,                                     "",    "Specify the game that will be instantly loaded");
 DEFINE_string   (map,                                      "",    "Specify the map that will be instantly loaded");
 DEFINE_string   (menu,                                     "",    "Specify a lua menu archive to be used by spring");
@@ -399,6 +401,9 @@ bool SpringApp::InitFileSystem()
 	// (at this point neither the platform CWD nor data-dirs
 	// have been set yet by FSI, can only use absolute paths)
 
+#ifdef HEADLESS_FAST
+	FileSystemInitializer::InitializeThr(&ret);
+#else
 	spring::thread fsInitThread(FileSystemInitializer::InitializeThr, &ret);
 
 	#ifndef HEADLESS
@@ -411,8 +416,13 @@ bool SpringApp::InitFileSystem()
 	#endif
 
 	fsInitThread.join();
+#endif
 
+#ifdef HEADLESS_FAST
+	ThreadPool::SetThreadCount(0);
+#else
 	ThreadPool::SetDefaultThreadCount();
+#endif
 	// see InputHandler::PushEvents
 	streflop::streflop_init<streflop::Simple>();
 	return ret;
@@ -492,6 +502,9 @@ void SpringApp::ParseCmdLine(int argc, char* argv[])
 
 	if (!FLAGS_write_dir.empty())
 		dataDirLocater.SetWriteDir(FLAGS_write_dir);
+
+	if (!FLAGS_fork_server.empty())
+		ForkServer::SetControlDir(FLAGS_fork_server);
 
 	if (FLAGS_gen_fontconfig) {
 		{
@@ -761,7 +774,11 @@ void SpringApp::Reload(const std::string script)
 
 	// get rid of any running worker threads
 	ThreadPool::SetThreadCount(0);
+#ifdef HEADLESS_FAST
+	ThreadPool::SetThreadCount(0);
+#else
 	ThreadPool::SetDefaultThreadCount();
+#endif
 
 	LOG("[SpringApp::%s][2]", __func__);
 
@@ -898,6 +915,11 @@ bool SpringApp::Update()
 	// sic; Update can set the controller to null
 	retc = (        activeController == nullptr || activeController->Update());
 
+#ifdef HEADLESS_FAST
+	if (activeController != nullptr && activeController == game)
+		return retc;
+#endif
+
 	auto lock = CLoadLock::GetUniqueLock();
 	swap = (retc && activeController != nullptr && activeController->Draw());
 	#endif
@@ -941,6 +963,13 @@ int SpringApp::Run()
 			}
 		}
 	} CATCH_SPRING_ERRORS
+
+#ifdef HEADLESS_FAST
+	if (ForkServer::IsForkedChild()) {
+		std::fflush(nullptr);
+		::_exit(0);
+	}
+#endif
 
 	// no exception from main, check if some other thread interrupted our regular loop
 	// in case one did, ErrorMessageBox will call ::Kill and forcibly exit the process

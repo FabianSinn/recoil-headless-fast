@@ -88,6 +88,9 @@ public:
 	void PostLoad(int serverFrameNum);
 
 	void CreateNewFrame(bool fromServerThread, bool fixedFrameTime);
+	bool IsSynchronous() const { return synchronousMode; }
+	bool IsDemoFinished() const { return isDemoPlayback && demoReader == nullptr; }
+	void TickSynchronous();
 
 	void SetGamePausable(const bool arg);
 	void SetReloading(const bool arg) { reloadingServer = arg; }
@@ -281,6 +284,8 @@ private:
 
 	bool logInfoMessages = false;
 	bool logDebugMessages = false;
+	bool synchronousMode = false;
+	bool isDemoPlayback = false;
 
 
 	/// If the server receives a command, it will forward it to clients if it is not in this set

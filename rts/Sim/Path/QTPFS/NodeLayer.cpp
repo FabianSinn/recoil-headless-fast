@@ -28,6 +28,7 @@ inline int __bsfd (int mask)
 #include "Sim/Misc/GlobalSynced.h"
 #include "Sim/MoveTypes/MoveDefHandler.h"
 #include "Sim/MoveTypes/MoveMath/MoveMath.h"
+#include "Sim/Misc/YardmapStatusEffectsMap.h"
 #include "Sim/Objects/SolidObject.h"
 #include "System/SpringMath.h"
 
@@ -175,6 +176,98 @@ bool QTPFS::NodeLayer::Update(UpdateThreadData& threadData, bool isInitialUpdate
 	// Initial updates always require updates. After that it may not always be the case.
 	bool updateRequired = isInitialUpdate;
 	QTPFS::NodeLayer::NodeSpeedBinCache* sectorCache = &mapSquareStatusCache[GetSectorIndex(r.x1, r.z1)];
+	const bool areaHasExitOnly = yardmapStatusEffectsMap.HasAnyExitOnlyInRect(
+		int(r.x1) - md->xsizeh,
+		int(r.x2) - 1 + md->xsizeh,
+		int(r.z1) - md->zsizeh,
+		int(r.z2) - 1 + md->zsizeh
+	);
+
+#ifdef HEADLESS_FAST
+	const int blockRectW = blockRect.GetWidth();
+	const int blockRectH = blockRect.GetHeight();
+	const int rectArea = r.GetArea();
+	if (!isInitialUpdate && !isSubmersible && blockRectW <= 64 && blockRectH <= 64 && rectArea <= 256) {
+		uint64_t rowMask[64] = {};
+		bool anyStructBlock = false;
+		const std::uint8_t* bbData = blockBits.data();
+		for (int z = 0; z < blockRectH; ++z) {
+			const std::uint8_t* row = bbData + z * blockRectW;
+			uint64_t m = 0;
+			for (int x = 0; x < blockRectW; ++x) {
+				if ((row[x] & CMoveMath::BLOCK_STRUCTURE) != 0)
+					m |= (1ULL << x);
+			}
+			rowMask[z] = m;
+			anyStructBlock |= (m != 0);
+		}
+
+		std::uint8_t blockedBuf[256];
+		if (anyStructBlock) {
+			const int maxClampX = mapDims.mapxm1 - md->xsizeh;
+			const int maxClampZ = mapDims.mapym1 - md->zsizeh;
+			unsigned int idx = 0;
+			for (unsigned int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int chmz = std::clamp(int(hmz), md->zsizeh, maxClampZ);
+				const int zmin = (chmz - md->zsizeh) - blockRect.z1;
+				const int zmax = (chmz + md->zsizeh) - blockRect.z1;
+				for (unsigned int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					const int chmx = std::clamp(int(hmx), md->xsizeh, maxClampX);
+					const int xmin = (chmx - md->xsizeh) - blockRect.x1;
+					const int xmax = (chmx + md->xsizeh) - blockRect.x1;
+					const uint64_t parityMask = (xmin & 1) ? 0xAAAAAAAAAAAAAAAAULL : 0x5555555555555555ULL;
+					const int width = xmax - xmin + 1;
+					const uint64_t rangeMask = (width >= 64) ? ~0ULL : (((1ULL << width) - 1ULL) << xmin);
+					const uint64_t xMask = parityMask & rangeMask;
+					std::uint8_t blocked = 0;
+					for (int z = zmin; z <= zmax; z += 2) {
+						if (rowMask[z] & xMask) {
+							blocked = 1;
+							break;
+						}
+					}
+					blockedBuf[idx] = blocked;
+				}
+			}
+		}
+
+		float speedModBuf[256];
+		CMoveMath::FillRectSpeedMods(*md, r, anyStructBlock ? blockedBuf : nullptr, speedModBuf);
+
+		#define NL QTPFS::NodeLayer
+		const float kInvSpeedSpan = 1.0f / (NL::MAX_SPEEDMOD_VALUE - NL::MIN_SPEEDMOD_VALUE);
+		const float kMaxSpeedVal = float(MaxSpeedModTypeValue());
+		unsigned int recIdx = 0;
+		for (unsigned int hmz = r.z1; hmz < r.z2; ++hmz) {
+			for (unsigned int hmx = r.x1; hmx < r.x2; ++hmx, ++recIdx) {
+				float newAbsSpeedMod = 0.f;
+				if (!anyStructBlock || blockedBuf[recIdx] == 0) {
+					newAbsSpeedMod = std::clamp(speedModBuf[recIdx], NL::MIN_SPEEDMOD_VALUE, NL::MAX_SPEEDMOD_VALUE);
+				}
+				const float newRelSpeedMod = std::clamp((newAbsSpeedMod - NL::MIN_SPEEDMOD_VALUE) * kInvSpeedSpan, 0.0f, 1.0f);
+				const SpeedBinType newSpeedModBin = GetSpeedModBin(newAbsSpeedMod, newRelSpeedMod);
+				numClosedSquares += int(newSpeedModBin == NL::NUM_SPEEDMOD_BINS);
+
+				curSpeedMods[recIdx] = newRelSpeedMod * kMaxSpeedVal;
+				curSpeedBins[recIdx] = newSpeedModBin;
+
+				const bool isExitOnlyZone = areaHasExitOnly
+					? md->IsInExitOnly(
+						std::clamp(int(hmx), md->xsizeh, mapDims.mapxm1 - md->xsizeh),
+						std::clamp(int(hmz), md->zsizeh, mapDims.mapym1 - md->zsizeh))
+					: false;
+				MapSquareData curSquareState(newSpeedModBin, isExitOnlyZone);
+				if (curSquareState != (*sectorCache)[recIdx]) {
+					assert(recIdx < NODE_CACHE_SECTOR_SIZE);
+					(*sectorCache)[recIdx] = curSquareState;
+					updateRequired = true;
+				}
+			}
+		}
+		#undef NL
+		return updateRequired;
+	}
+#endif
 
 	// divide speed-modifiers into bins
 	unsigned int recIdx =  0;
@@ -218,7 +311,7 @@ bool QTPFS::NodeLayer::Update(UpdateThreadData& threadData, bool isInitialUpdate
 			curSpeedMods[recIdx] = newRelSpeedMod * float(MaxSpeedModTypeValue());
 			curSpeedBins[recIdx] = newSpeedModBin;
 
-			const bool isExitOnlyZone = md->IsInExitOnly(chmx, chmz);
+			const bool isExitOnlyZone = areaHasExitOnly ? md->IsInExitOnly(chmx, chmz) : false;
 			MapSquareData curSquareState(curSpeedBins[recIdx], isExitOnlyZone);
 
 			unsigned int cacheIdx =  recIdx;

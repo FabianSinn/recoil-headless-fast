@@ -529,7 +529,56 @@ int LuaVFS::DirList(lua_State* L, bool synced)
 	const std::string& modes = GetModes(L, 3, synced);
 	const bool recursive = luaL_optboolean(L, 4, false);
 
-	LuaUtils::PushStringVector(L, CFileHandler::DirList(dir, pattern, modes, recursive));
+	auto files = CFileHandler::DirList(dir, pattern, modes, recursive);
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics && synced && StringToLower(dir).find("luarules/gadgets") != std::string::npos) {
+		static const std::unordered_set<std::string> kSkipGadgets = {
+			"wake_fx.lua",
+			"feature_fx.lua",
+			"game_synced_lod.lua",
+			"mod_stats.lua",
+			"exp_nuke_effect_chooser.lua",
+			"awards.lua",
+			"unit_missilewarn.lua",
+			"cus_gl4.lua",
+			"api_pbr_enabler.lua",
+			"api_custom_unit_shaders.lua",
+			"gfx_commander_skins.lua",
+			"gfx_overdrive_cables.lua",
+			"gfx_explosion_lights.lua",
+			"gfx_unit_script_lights.lua",
+			"lups_flame_jitter.lua",
+			"lups_nano_spray.lua",
+			"lups_napalm.lua",
+			"lups_thrusters.lua",
+			"lups_projectiles.lua",
+			"lups_shockwaves.lua",
+			"dbg_animator.lua",
+			"dbg_ceg_spawner.lua",
+			"dbg_profiler.lua",
+			"dbg_gadget_profiler_new.lua",
+			"unit_icongenerator.lua",
+			"dbg_command_checker.lua",
+			"unit_retexture_custom_param.lua",
+			"lups_cloak_fx.lua",
+			"lups_wrapper.lua",
+			"map_texture_generator_generic.lua",
+			"api_widget_events.lua",
+			"terrain_texture_handler.lua",
+			"endgame_graphs.lua",
+		};
+		files.erase(std::remove_if(files.begin(), files.end(), [](const std::string& path) {
+			const size_t slash = path.find_last_of("/\\");
+			const std::string base = StringToLower(slash == std::string::npos ? path : path.substr(slash + 1));
+			return kSkipGadgets.count(base) > 0;
+		}), files.end());
+	}
+#endif
+	LuaUtils::PushStringVector(L, files);
 	return 1;
 }
 

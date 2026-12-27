@@ -237,11 +237,19 @@ namespace {
 		{ }
 
 		bool ShouldIncludeUnit(const CUnit* unit) const override {
+#ifdef HEADLESS_FAST
+			const auto* paramPtr = unit->modParams.Find(paramName);
+			if (paramPtr == nullptr)
+				return false;
+
+			const auto& param = *paramPtr;
+#else
 			const auto it = unit->modParams.find(paramName);
 			if (it == unit->modParams.end())
 				return false;
 
 			const auto& param = it->second;
+#endif
 			if (!wantedValueStr.empty()) {
 				if (std::holds_alternative <std::string> (param.value))
 					return std::get <std::string> (param.value) == wantedValueStr;

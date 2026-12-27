@@ -171,6 +171,9 @@ int CPreGame::KeyPressed(int keyCode, int scanCode, bool isRepeat)
 
 void CPreGame::AsyncExecute(CPreGame::AsyncExecFuncType execFunc, const std::string& argument)
 {
+#ifdef HEADLESS_FAST
+	std::invoke(execFunc, this, argument);
+#else
 	pendingTask = std::async(std::launch::async,
 		[execFunc, argument/*copy the argument explicitly*/, this]() {
 			const auto InitStuffAndExecute = [execFunc, argument/*copy the argument explicitly*/, this]() {
@@ -181,6 +184,7 @@ void CPreGame::AsyncExecute(CPreGame::AsyncExecFuncType execFunc, const std::str
 			std::invoke(InitStuffAndExecute);
 		}
 	);
+#endif
 }
 
 bool CPreGame::Draw()
@@ -238,6 +242,11 @@ bool CPreGame::Update()
 	ZoneScoped;
 	ENTER_SYNCED_CODE();
 	good_fpu_control_registers("CPreGame::Update");
+#ifdef HEADLESS_FAST
+	if (gameServer != nullptr && gameServer->IsSynchronous()) {
+		gameServer->TickSynchronous();
+	}
+#endif
 	UpdateClientNet();
 	LEAVE_SYNCED_CODE();
 
@@ -311,10 +320,23 @@ void CPreGame::StartServer(const std::string& setupscript)
 		const auto st = spring_gettime();
 		archiveScanner->ResetNumFilesHashed();
 		const std::string mapArchive = archiveScanner->ArchiveFromName(startGameSetup->mapName);
+#ifdef HEADLESS_FAST
+		sha512::raw_digest mapChecksum;
+		sha512::raw_digest modChecksum;
+		const std::string modArchive = archiveScanner->ArchiveFromName(startGameSetup->modName);
+		if (startGameSetup->onlyLocal) {
+			mapChecksum.fill(0);
+			modChecksum.fill(0);
+		} else {
+			mapChecksum = archiveScanner->GetArchiveCompleteChecksumBytes(mapArchive);
+			modChecksum = archiveScanner->GetArchiveCompleteChecksumBytes(modArchive);
+		}
+#else
 		const auto mapChecksum = archiveScanner->GetArchiveCompleteChecksumBytes(mapArchive);
 
 		const std::string modArchive = archiveScanner->ArchiveFromName(startGameSetup->modName);
 		const auto modChecksum = archiveScanner->GetArchiveCompleteChecksumBytes(modArchive);
+#endif
 
 		startGameData->SetMapChecksum(mapChecksum.data());
 		startGameData->SetModChecksum(modChecksum.data());
@@ -441,10 +463,14 @@ void CPreGame::UpdateClientNet()
 				// server first sends this to let us know about teams, allyteams
 				// etc. (not if we are joining mid-game as an extra player), see
 				// NETMSG_SETPLAYERNUM
+#ifdef HEADLESS_FAST
+				GameDataReceived(packet);
+#else
 				pendingTask = std::async(std::launch::async,
 					&CPreGame::GameDataReceived, this,
 					packet
 				);
+#endif
 			} break;
 
 			case NETMSG_SETPLAYERNUM: {
@@ -633,6 +659,20 @@ void CPreGame::GameDataReceived(std::shared_ptr<const netcode::RawPacket> packet
 		std::fill(asMapChecksum.begin(), asMapChecksum.end(), 0);
 		std::fill(asModChecksum.begin(), asModChecksum.end(), 0);
 
+#ifdef HEADLESS_FAST
+		if (!gameSetup->onlyLocal) {
+			try {
+				archiveScanner->CheckArchive(gameSetup->mapName, gdMapChecksum, asMapChecksum);
+			} catch (const content_error& ex) {
+				LOG_L(L_WARNING, "[PreGame::%s] %s", __func__, ex.what());
+			}
+			try {
+				archiveScanner->CheckArchive(modFileName, gdModChecksum, asModChecksum);
+			} catch (const content_error& ex) {
+				LOG_L(L_WARNING, "[PreGame::%s] %s", __func__, ex.what());
+			}
+		}
+#else
 		try {
 			// gameSetup->MapFileName()
 			archiveScanner->CheckArchive(gameSetup->mapName, gdMapChecksum, asMapChecksum);
@@ -644,6 +684,7 @@ void CPreGame::GameDataReceived(std::shared_ptr<const netcode::RawPacket> packet
 		} catch (const content_error& ex) {
 			LOG_L(L_WARNING, "[PreGame::%s] %s", __func__, ex.what());
 		}
+#endif
 
 		sha512::dump_digest(gdMapChecksum, gdMapChecksumHex);
 		sha512::dump_digest(gdModChecksum, gdModChecksumHex);
@@ -659,6 +700,9 @@ void CPreGame::GameDataReceived(std::shared_ptr<const netcode::RawPacket> packet
 	// script.txt allows to disable demo file recording (host only, used for menu)
 	if (clientSetup->isHost && !gameSetup->recordDemo)
 		wantDemo = false;
+#ifdef HEADLESS_FAST
+	wantDemo = false;
+#endif
 
 	if (clientNet != nullptr && wantDemo) {
 		CDemoRecorder recorder = {gameSetup->mapName, gameSetup->modName, false};

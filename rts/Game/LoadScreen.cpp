@@ -105,10 +105,12 @@ bool CLoadScreen::Init()
 #endif
 
 
+#ifndef HEADLESS_FAST
 	// Create a thread during the loading that pings the host/server, so it knows that this client is still alive/loading
 	clientNet->KeepUpdating(true);
 
 	netHeartbeatThread = spring::thread(Threading::CreateNewThread(std::bind(&CNetProtocol::UpdateLoop, clientNet)));
+#endif
 	try {
 		game = new CGame(mapFileName, modFileName, saveFile);
 	} catch (...) {
@@ -141,10 +143,12 @@ bool CLoadScreen::Init()
 	// note that it has access to gl.LoadFont (which creates a user
 	// data wrapping a local font) but also to gl.*Text (which uses
 	// the global font), the latter will cause problems in GL4
+#ifndef HEADLESS_FAST
 	{
 		auto lock = CLoadLock::GetUniqueLock();
 		CLuaIntro::LoadFreeHandler();
 	}
+#endif
 
 	if (mtLoading)
 		return true;

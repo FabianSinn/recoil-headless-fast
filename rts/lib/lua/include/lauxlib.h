@@ -5,9 +5,31 @@
 */
 
 
+#ifdef HEADLESS_FAST_LUAJIT
+#ifndef SPRING_LUAJIT_SHIM_LAUXLIB_H
+#define SPRING_LUAJIT_SHIM_LAUXLIB_H
+#include "lua.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include <luajit-2.1/lauxlib.h>
+#ifdef __cplusplus
+}
+#endif
+#define luaL_checknumber_noassert(L, n) luaL_checknumber((L), (n))
+#ifndef luaL_reg
+#define luaL_reg luaL_Reg
+#endif
+#ifndef luaI_openlib
+#define luaI_openlib luaL_openlib
+#endif
+#ifndef luaL_getn
+#define luaL_getn(L, i) ((int)lua_objlen((L), (i)))
+#endif
+#endif /* SPRING_LUAJIT_SHIM_LAUXLIB_H */
+#else
 #ifndef lauxlib_h
 #define lauxlib_h
-
 
 #include <stddef.h>
 #include <stdio.h>
@@ -170,6 +192,7 @@ LUALIB_API void (luaL_pushresult) (luaL_Buffer *B);
 
 #define luaL_reg	luaL_Reg
 
-#endif
+#endif /* lauxlib_h */
+#endif /* HEADLESS_FAST_LUAJIT */
 
 

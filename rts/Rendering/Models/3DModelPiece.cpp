@@ -215,6 +215,14 @@ Transform S3DModelPiece::ComposeTransform(const float3& t, const float3& r, floa
 	if (bakedTransform.has_value())
 		tra *= bakedTransform.value();
 
+#ifdef HEADLESS_FAST
+	if (r.x == 0.0f && r.y == 0.0f && r.z == 0.0f) {
+		if (s != 1.0f)
+			tra.s *= s;
+		return tra;
+	}
+#endif
+
 	tra *= Transform(CQuaternion::FromEulerYPRNeg(-r), ZeroVector, s);
 	return tra;
 }

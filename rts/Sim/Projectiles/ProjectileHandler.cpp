@@ -668,6 +668,14 @@ void CProjectileHandler::AddFlyingPiece(
 	const int2 renderParams
 ) {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics)
+		return;
+#endif
 	flyingPieces[modelType].emplace_back(piece, m, pos, speed, pieceParams, renderParams);
 	resortFlyingPieces[modelType] = true;
 }
@@ -704,6 +712,14 @@ void CProjectileHandler::AddNanoParticle(
 bool CProjectileHandler::AllowNanoParticleSpawn(bool highPriority) const
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (stripCosmetics)
+		return false;
+#endif
 	// the standalone effect budgets its own spawns; see NanoParticles::System::AllowSpawn
 	if (NanoParticles::system.Enabled())
 		return NanoParticles::system.AllowSpawn(highPriority);

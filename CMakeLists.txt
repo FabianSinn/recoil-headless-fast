@@ -257,13 +257,33 @@ if    (NOT "${LOG_LEVEL}" STREQUAL "DEFAULT")
 	add_definitions(-D_LOG_LEVEL_MIN=LOG_LEVEL_${LOG_LEVEL})
 endif (NOT "${LOG_LEVEL}" STREQUAL "DEFAULT")
 
+option(HEADLESS_FAST "Maximum-throughput local headless RL mode" FALSE)
+if (HEADLESS_FAST)
+	add_definitions(-DHEADLESS_FAST)
+endif (HEADLESS_FAST)
+
+option(HEADLESS_FAST_LUAJIT "Use system LuaJIT 2.1 instead of vendored Lua 5.1" FALSE)
+if (HEADLESS_FAST_LUAJIT)
+	find_path(LUAJIT_INCLUDE_DIR luajit-2.1/luajit.h
+		HINTS /opt/homebrew/opt/luajit/include /usr/local/opt/luajit/include /usr/include
+		REQUIRED)
+	find_library(LUAJIT_LIBRARY
+		NAMES libluajit-5.1.a luajit-5.1 luajit
+		HINTS /opt/homebrew/opt/luajit/lib /usr/local/opt/luajit/lib /usr/lib
+		REQUIRED)
+	include_directories(SYSTEM ${LUAJIT_INCLUDE_DIR})
+	add_definitions(-DHEADLESS_FAST_LUAJIT)
+endif (HEADLESS_FAST_LUAJIT)
+
 option(SYNCCHECK "Check sync during gameplay (Required for online play!)" TRUE)
 if    (SYNCCHECK)
 	add_definitions(-DSYNCCHECK)
 endif (SYNCCHECK)
 
 option(SYNC_HISTORY "Save sync history (for semidebug builds)" FALSE)
-set(SYNC_HISTORY ON CACHE BOOL "Force enable save sync history" FORCE)
+if (NOT HEADLESS_FAST)
+	set(SYNC_HISTORY ON CACHE BOOL "Force enable save sync history" FORCE)
+endif (NOT HEADLESS_FAST)
 if    (SYNC_HISTORY)
 	add_definitions(-DSYNC_HISTORY)
 endif (SYNC_HISTORY)
@@ -483,8 +503,13 @@ if (CMAKE_COMPILER_IS_GNUCXX)
 	if (NOT MARCH_FLAG STREQUAL "generic")
 		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=${MARCH_FLAG} -mtune=${MARCH_FLAG}") #march/mtune define SSE flags
 	elseif (IS_ARM64_BUILD AND APPLE)
-		# the M1 instruction set is the oldest any Apple Silicon Mac has
-		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=apple-m1 ${FP_CONTRACT_FLAG}")
+		if (HEADLESS_FAST)
+			set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=native -ffp-contract=fast")
+			set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mcpu=native -ffp-contract=fast")
+		else ()
+			# the M1 instruction set is the oldest any Apple Silicon Mac has
+			set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=apple-m1 ${FP_CONTRACT_FLAG}")
+		endif ()
 	elseif (IS_ARM64_BUILD)
 		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -march=armv8-a+simd ${FP_CONTRACT_FLAG}")
 	else (NOT MARCH_FLAG STREQUAL "generic")
@@ -514,7 +539,12 @@ elseif (MSVC)
 elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
 	# Clang on ARM64: no SSE flags needed, use armv8-a with NEON SIMD
 	if (IS_ARM64_BUILD)
-		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${FP_CONTRACT_FLAG}")
+		if (HEADLESS_FAST)
+			set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mcpu=native -ffp-contract=fast")
+			set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -mcpu=native -ffp-contract=fast")
+		else ()
+			set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${FP_CONTRACT_FLAG}")
+		endif ()
 	else()
 		# Clang on x86_64: use SSE like GCC
 		if (NOT MARCH_FLAG OR MARCH_FLAG STREQUAL "" OR MARCH_FLAG STREQUAL "generic")
@@ -552,8 +582,10 @@ else  (MSVC)
 		set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsingle-precision-constant -frounding-math")
 	elseif ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
 		# Clang does not support -fsingle-precision-constant.
-		# -frounding-math is supported on Clang 14+; use it if available.
-		check_and_add_flags(CMAKE_CXX_FLAGS "-frounding-math")
+		# -frounding-math is supported on Clang 14+; skip it for HEADLESS_FAST.
+		if (NOT HEADLESS_FAST)
+			check_and_add_flags(CMAKE_CXX_FLAGS "-frounding-math")
+		endif ()
 	endif()
 	# Experiment with frame pointers to see whether it improves the quality of the stack unwinds.
 	# We're having trouble getting meaningful information form crash reports. Trying this before

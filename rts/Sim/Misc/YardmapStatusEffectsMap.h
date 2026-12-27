@@ -41,8 +41,47 @@ public:
 	bool AreAllFlagsSet(int x, int z, uint8_t flags) const { return (GetMapState(x, z) & flags) == flags; }
 	bool AreAnyFlagsSet(int x, int z, uint8_t flags) const { return (GetMapState(x, z) & flags) != 0; }
 
-	void SetFlags  (int x, int z, uint8_t flags) { GetMapState(x, z) |=  flags; }
-	void ClearFlags(int x, int z, uint8_t flags) { GetMapState(x, z) &= ~flags; }
+	bool HasAnyExitOnlyInRect(int xmin, int xmax, int zmin, int zmax) const {
+		if (totalExitOnlyCount == 0)
+			return false;
+		const int cx0 = std::clamp(xmin, 0, mapDims.mapxm1) / TILE_SIZE;
+		const int cx1 = std::clamp(xmax, 0, mapDims.mapxm1) / TILE_SIZE;
+		const int cz0 = std::clamp(zmin, 0, mapDims.mapym1) / TILE_SIZE;
+		const int cz1 = std::clamp(zmax, 0, mapDims.mapym1) / TILE_SIZE;
+		for (int tz = cz0; tz <= cz1; ++tz) {
+			const uint8_t* row = &tileExitOnlyCount[tz * tileStride];
+			for (int tx = cx0; tx <= cx1; ++tx) {
+				if (row[tx] != 0)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	void SetFlags(int x, int z, uint8_t flags) {
+		const int cx = std::clamp(x, 0, mapDims.mapxm1);
+		const int cz = std::clamp(z, 0, mapDims.mapym1);
+		const int tileId   = (cz / TILE_SIZE) * tileStride + (cx / TILE_SIZE);
+		const int squareId = (cz & (TILE_SIZE - 1)) * TILE_SIZE + (cx & (TILE_SIZE - 1));
+		uint8_t& cell = stateMap[tileId].squares[squareId];
+		if ((flags & EXIT_ONLY) && !(cell & EXIT_ONLY)) {
+			++tileExitOnlyCount[tileId];
+			++totalExitOnlyCount;
+		}
+		cell |= flags;
+	}
+	void ClearFlags(int x, int z, uint8_t flags) {
+		const int cx = std::clamp(x, 0, mapDims.mapxm1);
+		const int cz = std::clamp(z, 0, mapDims.mapym1);
+		const int tileId   = (cz / TILE_SIZE) * tileStride + (cx / TILE_SIZE);
+		const int squareId = (cz & (TILE_SIZE - 1)) * TILE_SIZE + (cx & (TILE_SIZE - 1));
+		uint8_t& cell = stateMap[tileId].squares[squareId];
+		if ((flags & EXIT_ONLY) && (cell & EXIT_ONLY)) {
+			--tileExitOnlyCount[tileId];
+			--totalExitOnlyCount;
+		}
+		cell &= ~flags;
+	}
 
 	void ClearTile(int tileId);
 
@@ -68,9 +107,11 @@ private:
 	              "Tile must be trivially default constructible for resize() zero-init to hold");
 
 	int tileStride = 0; // tiles per map row, set by Init / PostLoad
+	uint32_t totalExitOnlyCount = 0;
 
 	typedef std::vector<Tile> TileMapType;
 	TileMapType stateMap;
+	std::vector<uint8_t> tileExitOnlyCount;
 };
 
 extern YardmapStatusEffectsMap yardmapStatusEffectsMap;

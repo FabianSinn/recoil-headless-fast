@@ -3,8 +3,11 @@
 #ifndef LUA_RULESPARAMS_H
 #define LUA_RULESPARAMS_H
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <variant>
+#include <vector>
 
 #include "System/UnorderedMap.hpp"
 #include "System/creg/creg_cond.h"
@@ -35,7 +38,29 @@ namespace LuaRulesParams
 		std::variant <bool, float, std::string> value;
 	};
 
+#ifdef HEADLESS_FAST
+	struct FastParams {
+		CR_DECLARE_STRUCT(FastParams)
+
+		std::vector<uint32_t> keys;
+		std::vector<Param> values;
+
+		static const std::string& KeyName(uint32_t id);
+
+		const Param* Find(std::string_view key) const;
+		const Param* FindCStr(const char* cstr) const;
+		Param& GetOrCreate(std::string_view key);
+		void Erase(std::string_view key);
+
+		void clear() { keys.clear(); values.clear(); }
+		size_t size() const { return keys.size(); }
+		bool empty() const { return keys.empty(); }
+	};
+
+	typedef FastParams Params;
+#else
 	typedef spring::unordered_map<std::string, Param> Params;
+#endif
 }
 
 #endif // LUA_RULESPARAMS_H

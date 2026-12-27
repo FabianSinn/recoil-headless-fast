@@ -82,6 +82,65 @@ CUnsyncedLuaHandle::CUnsyncedLuaHandle(CSplitLuaHandle* _base, const std::string
 CUnsyncedLuaHandle::~CUnsyncedLuaHandle() = default;
 
 
+#ifdef HEADLESS_FAST
+static int HeadlessStripRawSet(lua_State* L)
+{
+	lua_settop(L, 3);
+	lua_rawset(L, 1);
+	return 0;
+}
+
+static void ApplyHeadlessStripCosmetics(lua_State* L)
+{
+	static const bool stripCosmetics = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	if (!stripCosmetics)
+		return;
+
+	static constexpr const char* kStripScript =
+		"local rset = ... "
+		"local gg = (gadgetHandler and gadgetHandler.GG) or GG "
+		"if gg then "
+		"  local noop = function() end "
+		"  gg.lodLevelMedium = true "
+		"  if not gg.CustomExplosionLight then gg.CustomExplosionLight = noop end "
+		"  if not gg.UnitScriptDistortion then gg.UnitScriptDistortion = noop end "
+		"  if not gg.UnitScriptLight then gg.UnitScriptLight = noop end "
+		"  if not gg.TerrainTexture then gg.TerrainTexture = {UpdateAll = noop} end "
+		"  if not gg.Terrain_Texture_changeBlockList then gg.Terrain_Texture_changeBlockList = noop end "
+		"  local function hookScript(tbl) "
+		"    if type(tbl) ~= 'table' then return end "
+		"    if tbl.SmokeUnit then rset(tbl, 'SmokeUnit', noop) end "
+		"    local smt = getmetatable(tbl) or {} "
+		"    local sprev = smt.__newindex "
+		"    smt.__newindex = function(st, sk, sv) "
+		"      if sk == 'SmokeUnit' then rset(st, sk, noop) "
+		"      elseif sprev then sprev(st, sk, sv) "
+		"      else rset(st, sk, sv) end "
+		"    end "
+		"    setmetatable(tbl, smt) "
+		"  end "
+		"  if gg.Script then hookScript(gg.Script) end "
+		"  local mt = getmetatable(gg) or {} "
+		"  local prev = mt.__newindex "
+		"  mt.__newindex = function(t, k, v) "
+		"    if k == 'Script' then hookScript(v) end "
+		"    if prev then prev(t, k, v) else rset(t, k, v) end "
+		"  end "
+		"  setmetatable(gg, mt) "
+		"end";
+	if (luaL_loadstring(L, kStripScript) == 0) {
+		lua_pushcfunction(L, HeadlessStripRawSet);
+		if (lua_pcall(L, 1, 0, 0) != 0)
+			lua_pop(L, 1);
+	} else {
+		lua_pop(L, 1);
+	}
+}
+#endif
+
 bool CUnsyncedLuaHandle::Init(std::string code, const std::string& file)
 {
 	if (!IsValid())
@@ -158,6 +217,10 @@ bool CUnsyncedLuaHandle::Init(std::string code, const std::string& file)
 		KillLua();
 		return false;
 	}
+
+#ifdef HEADLESS_FAST
+	ApplyHeadlessStripCosmetics(L);
+#endif
 
 	lua_settop(L, 0);
 	eventHandler.AddClient(this);
@@ -458,8 +521,19 @@ bool CSyncedLuaHandle::Init(std::string code, const std::string& file)
 
 	lua_pushvalue(L, LUA_GLOBALSINDEX);
 	LuaPushNamedCFunc(L, "loadstring", CLuaHandle::LoadStringData);
+#ifdef HEADLESS_FAST
+	static const bool useSyncedNext = []() {
+		const char* s = std::getenv("HEADLESS_FAST_SYNCED_NEXT");
+		return (s != nullptr) && (s[0] == '1');
+	}();
+	if (useSyncedNext) {
+		LuaPushNamedCFunc(L, "pairs", SyncedPairs);
+		LuaPushNamedCFunc(L, "next",  SyncedNext);
+	}
+#else
 	LuaPushNamedCFunc(L, "pairs", SyncedPairs);
 	LuaPushNamedCFunc(L, "next",  SyncedNext);
+#endif
 	lua_pop(L, 1);
 
 	lua_pushvalue(L, LUA_GLOBALSINDEX);
@@ -532,6 +606,10 @@ bool CSyncedLuaHandle::Init(std::string code, const std::string& file)
 		KillLua();
 		return false;
 	}
+
+#ifdef HEADLESS_FAST
+	ApplyHeadlessStripCosmetics(L);
+#endif
 
 	lua_settop(L, 0);
 	eventHandler.AddClient(this);
@@ -2031,6 +2109,9 @@ int CSyncedLuaHandle::SyncedPairs(lua_State* L)
 int CSyncedLuaHandle::SendToUnsynced(lua_State* L)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	return 0;
+#endif
 	const int args = lua_gettop(L);
 	if (args <= 0) {
 		luaL_error(L, "Incorrect arguments to SendToUnsynced()");
@@ -2465,7 +2546,11 @@ bool CSplitLuaHandle::Init(bool dryRun)
 	SetReadAllyTeam(CEventClient::AllAccessTeam);
 	SetSelectTeam(GetInitSelectTeam());
 
+#ifdef HEADLESS_FAST
+	return InitSynced(dryRun);
+#else
 	return InitSynced(dryRun) && (dryRun || InitUnsynced());
+#endif
 }
 
 

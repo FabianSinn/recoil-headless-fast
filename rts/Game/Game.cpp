@@ -1,6 +1,7 @@
 /* This file is part of the Spring engine (GPL v2 or later), see LICENSE.html */
 
 #include "Rendering/GL/myGL.h"
+#include <cstdlib>
 
 #include <Rml/Backends/RmlUi_Backend.h>
 #include <RmlUi/Core.h>
@@ -116,6 +117,7 @@
 #include "System/Config/ConfigHandler.h"
 #include "System/creg/SerializeLuaState.h"
 #include "System/EventHandler.h"
+#include "System/ForkServer.h"
 #include "System/Exceptions.h"
 #include "System/Sync/FPUCheck.h"
 #include "System/SafeUtil.h"
@@ -512,6 +514,9 @@ void CGame::Load(const std::string& mapFileName)
 		try {
 			LOG("[Game::%s][8] globalQuit=%d forcedQuit=%d", __func__, globalQuit.load(), forcedQuit);
 
+#ifdef HEADLESS_FAST
+			ForkServer::ServeBeforeLoadSkirmishAIs();
+#endif
 			LoadSkirmishAIs();
 			Watchdog::ClearTimer(WDT_LOAD);
 		} catch (const content_error& e) {
@@ -881,11 +886,13 @@ void CGame::LoadLua(bool dryRun, bool onlyUnsynced)
 
 	LEAVE_SYNCED_CODE();
 
+#ifndef HEADLESS_FAST
 	if (!dryRun) {
 		loadscreen->SetLoadMessage("Loading LuaUI");
 		auto lock = CLoadLock::GetUniqueLock();
 		CLuaUI::LoadFreeHandler();
 	}
+#endif
 }
 
 void CGame::LoadSkirmishAIs()
@@ -1181,6 +1188,28 @@ bool CGame::Update()
 	good_fpu_control_registers("CGame::Update");
 
 	jobDispatcher.Update();
+#ifdef HEADLESS_FAST
+	if (gameServer != nullptr && gameServer->IsSynchronous()) {
+		ENTER_SYNCED_CODE();
+		if (!playing || gameOver) {
+			gameServer->TickSynchronous();
+			clientNet->Update();
+			ClientReadNet();
+		} else {
+			for (int i = 0; i < 64 && playing && !gameOver && !gu->globalQuit; ++i) {
+				gameServer->TickSynchronous();
+				clientNet->Update();
+				ClientReadNet();
+				if (gameServer->IsDemoFinished() && clientNet->Peek(0) == nullptr) {
+					gu->globalQuit = true;
+					break;
+				}
+			}
+		}
+		LEAVE_SYNCED_CODE();
+		return true;
+	}
+#endif
 	clientNet->Update();
 
 	// When video recording do step by step simulation, so each simframe gets a corresponding videoframe
@@ -1690,6 +1719,13 @@ void CGame::StartPlaying()
 
 	if (saveFileHandler == nullptr)
 		eventHandler.GameStart();
+
+#ifdef HEADLESS_FAST
+	if (ForkServer::IsForkedChild() && ForkServer::GetPendingSeed() != 0) {
+		gsRNG.SetSeed(ForkServer::GetPendingSeed(), true);
+		ForkServer::ConsumePendingSeed();
+	}
+#endif
 }
 
 static const char* const tracingSimFrameName = "SimFrame";
@@ -1740,7 +1776,21 @@ void CGame::SimFrame() {
 	// stats are reliable when paused) but see LuaUser
 	spring_lua_alloc_update_stats((gs->frameNum % GAME_SPEED) == 0);
 
+#ifdef HEADLESS_FAST
+	static const int exitFrame = []() {
+		const char* s = std::getenv("SPRING_HEADLESS_EXIT_FRAME");
+		return (s != nullptr) ? std::atoi(s) : 0;
+	}();
+	if (exitFrame > 0 && gs->frameNum >= exitFrame) {
+		gu->globalQuit = true;
+		return;
+	}
+#endif
+
 	if (!skipping) {
+#ifdef HEADLESS_FAST
+		eoh->Update();
+#else
 		// everything here is unsynced and should ideally moved to Game::Update()
 		waitCommandsAI.Update();
 		geometricObjects->Update();
@@ -1756,24 +1806,32 @@ void CGame::SimFrame() {
 		c.SendStateUpdate(/*camera->GetMovState(), mouse->buttons*/);
 
 		CTeamHighlight::Update(gs->frameNum);
+#endif
 	}
 
 	// everything from here is simulation
 	{
 		SCOPED_SPECIAL_TIMER("Sim");
 
+#ifndef HEADLESS_FAST
 		// Lua unit scripts change piece positions and orientations in eventHandler.GameFrame(gs->frameNum);
 		// so we need to save the previous unit state before it happened
 		unitHandler.UpdatePreFrame();
 		featureHandler.UpdatePreFrame();
+#endif
 
 		{
 			SCOPED_TIMER("Sim::GameFrame");
 
 			// keep garbage-collection rate tied to sim-speed
 			// (fixed 30Hz gc is not enough while catching up)
+#ifdef HEADLESS_FAST
+			if (luaGCControl == 0 && (gs->frameNum & 15) == 0)
+				eventHandler.CollectGarbage(false);
+#else
 			if (luaGCControl == 0)
 				eventHandler.CollectGarbage(false);
+#endif
 
 			eventHandler.GameFrame(gs->frameNum);
 		}
@@ -1785,7 +1843,9 @@ void CGame::SimFrame() {
 		unitHandler.Update();
 		pathManager->Update();
 		projectileHandler.Update();
+#ifndef HEADLESS_FAST
 		NanoParticles::system.Update();
+#endif
 		featureHandler.Update();
 		{
 			/* The default GAME_SPEED is 30, which doesn't divide 1000 well,
@@ -1803,10 +1863,12 @@ void CGame::SimFrame() {
 		}
 		envResHandler.Update();
 		losHandler->Update();
+#ifndef HEADLESS_FAST
 		// dead ghosts have to be updated in sim, after los,
 		// to make sure they represent the current knowledge correctly.
 		// should probably be split from drawer
 		CUnitDrawer::UpdateGhostedBuildings();
+#endif
 		interceptHandler.Update(false);
 
 		teamHandler.GameFrame(gs->frameNum);
@@ -1818,11 +1880,13 @@ void CGame::SimFrame() {
 	gu->avgSimFrameTime = mix(gu->avgSimFrameTime, (lastSimFrameTime - lastFrameTime).toMilliSecsf(), 0.05f);
 	gu->avgSimFrameTime = std::max(gu->avgSimFrameTime, 0.01f);
 
+#ifndef HEADLESS_FAST
 	eventHandler.DbgTimingInfo(TIMING_SIM, lastFrameTime, lastSimFrameTime);
+#endif
 
 	FrameMarkEnd(tracingSimFrameName);
 
-	#ifdef HEADLESS
+	#if defined(HEADLESS) && !defined(HEADLESS_FAST)
 	{
 		const float msecMaxSimFrameTime = 1000.0f / (GAME_SPEED * gs->wantedSpeedFactor);
 		const float msecDifSimFrameTime = (lastSimFrameTime - lastFrameTime).toMilliSecsf();
@@ -1878,6 +1942,10 @@ void CGame::GameEnd(const std::vector<unsigned char>& winningAllyTeams, bool tim
 #ifdef    HEADLESS
 	CTimeProfiler::GetInstance().PrintProfilingInfo();
 #endif // HEADLESS
+#ifdef HEADLESS_FAST
+	if (std::getenv("SPRING_QUIT_ON_GAMEOVER") != nullptr)
+		gu->globalQuit = true;
+#endif
 
 	CDemoRecorder* record = clientNet->GetDemoRecorder();
 
