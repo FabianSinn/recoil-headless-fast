@@ -6,6 +6,37 @@ All **Tier-2** simulation optimizations preserve **100% bit-exact gameplay equiv
 
 ---
 
+## Base `spring-headless` vs `recoil-headless-fast`
+
+### Cumulative Speedup vs Stock `spring-headless` (Apple M3 Pro, Zero-K)
+
+| Metric | Stock `spring-headless` | `recoil-headless-fast` | Speedup |
+| --- | :---: | :---: | :---: |
+| **Episode reset latency** (`TitanDuel_V3`) | `5,472 ms` cold | **`307 ms`** (`ForkServer` CoW; `~2.3s` cold) | **`17.9×` faster** |
+| **5-min rollout (`9k` f, 5 Hz IPC, 1w)** | `2,877` (`spd=100`) / `5,969` (`spd=10000`) SimFPS | `11,347` SimFPS *(Stage 1+2, before ThinLTO/LuaJIT/Tier-2)* | **`1.9×–3.9×`** |
+| **5-min rollout (`9k` f, 5 Hz IPC, 4w / 8w)** | `2,831` AggFPS (4w, `spd=10000`) | `12,385` AggFPS (4w) / `20,921` AggFPS (8w, `697×` RT) | **`4.4×` (4w)** |
+| **Full combat (`CircuitAINormal` vs `CircuitAINormal`, 1w / 4w)** | `1,943` eff-FPS (1w, 6T) / `1,529` AggFPS (4w, 1T) | `2,884` eff-FPS (1w) / `7,680` AggFPS (4w) / `10,650` (6w, `355×` RT) *(Stage 1)* | **`1.48×` (1w) / `5.0×` (4w)** |
+
+Incremental gains layered on top of Stage 1+2 (each measured in paired A/B rounds):
+- **Apple Clang `-flto=thin` + LLVM PGO** (replacing GCC-16 without LTO): **`+13.5%`** (5 Hz RL rollout) to **`+38.6%`** (pure sim).
+- **LuaJIT 2.1 ARM64 interpreter (`JIT=0`) + cosmetic stripping** (replacing Lua 5.1): **`+7.7%–9.2%`** CPU FPS.
+- **Tier-2 bit-exact C++ sim patches:** **`+9.0%` CPU / `+13.6%` wall FPS** on SelfPlay (`18k` exact replay) and **`+12.8%` CPU / `+19.7%` wall FPS** on CircuitAI-fast vs CircuitAI-fast (`24k`).
+
+Overall: **`~2–2.5×` single-worker sim**, **`~4–5×+` multi-worker aggregate throughput**, and **`17.9×` faster episode resets** vs stock `spring-headless`.
+
+### What Actually Differs
+
+| Area | Base `spring-headless` | `recoil-headless-fast` |
+| --- | --- | --- |
+| **Threading model** | Spawns multi-thread `ThreadPool` workers per instance (heavy contention at 4+ parallel RL workers). | Strictly single-threaded per instance (`WorkerThreadCount=1` / `ThreadPool::SetThreadCount(0)`) so N workers scale cleanly across N cores. |
+| **Episode resets** | Cold-boots map, game, Lua, and unit defs every episode (`~5.5s`). | Optional POSIX `fork()` CoW `ForkServer` (`SPRING_FORK_SERVER_DIR`, `~307 ms` reset; `fork()` itself `~3 ms`). |
+| **Lua runtime** | Embedded Lua 5.1 with `SyncedPairs`/`SyncedNext` C wrapper and 6 seq_cst atomics per alloc. | LuaJIT 2.1 ARM64 DynASM interpreter (`JIT=0`), native `pairs`/`next`, single relaxed atomic accounting. |
+| **Math & compiler** | Software `streflop`, `-ffp-contract=off`, `-frounding-math` for cross-platform MP sync. | Hardware `std::` math (`patches/streflop_headless_fast.patch`), `-mcpu=native -ffp-contract=fast`, `SYNCCHECK=OFF`, Apple Clang `-flto=thin` + PGO *(not for cross-platform online MP; bit-exact locally)*. |
+| **Headless & cosmetic work** | Still runs dummy GL/sound/explosion-gen/decals/cosmetic Lua gadgets. | Skips dummy rendering/sound/explosion-gen/LOD and verified-safe cosmetic/telemetry gadgets (`HEADLESS_FAST_STRIP_COSMETICS=1`, preserving all gameplay gadgets). |
+| **C++ sim hot paths (Tier-2)** | Stock `NodeLayer`, `LosHandler`, `LosMap`, `TickAllAnims`, `LocalModelPiece`, `LuaRulesParams`, `dynamic_cast` shield check. | 64-bit `NodeLayer` row bitmasks + `FillRectSpeedMods`, template-specialized `UpdateUnitsFast<TYPE>` + `RaycastPrecalc` + 8-byte RLE scan, sorted `TickAllAnims` + `switch` dispatch, lazy `modelSpaceMat`, interned SoA `FastParams`, `weaponDef->isShield`. |
+
+---
+
 ## 1. Summary of Changes
 
 ### A. Sync-Safe / Upstreamable to Recoil (Benefits Regular Games & Skirmish AIs)
