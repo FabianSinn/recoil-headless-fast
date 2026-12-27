@@ -1,0 +1,170 @@
+# HEADLESS_FAST — High-Throughput Headless Recoil Engine
+
+This branch layers optional, compile-time guarded (`#ifdef HEADLESS_FAST`, `#ifdef HEADLESS_FAST_LUAJIT`) throughput optimizations on top of Recoil `macos/release-2026.09.03` (`70e7a47`) for fast RTS reinforcement learning and AI evaluation (tested with Zero-K on Apple Silicon ARM64).
+
+All **Tier-2** simulation optimizations preserve **100% bit-exact gameplay equivalence** against the Tier-1 baseline (verified by SHA-256 trajectory hashing on `TitanDuel_V3:9600` and `Onyx Cauldron 2.2.2:6000`).
+
+---
+
+## 1. Summary of Changes
+
+### A. Sync-Safe / Upstreamable to Recoil (Benefits Regular Games & Skirmish AIs)
+
+- **QTPFS `NodeLayer::Update` + `CMoveMath::FillRectSpeedMods`** (`rts/Sim/Path/QTPFS/NodeLayer.cpp`, `rts/Sim/MoveTypes/MoveMath/MoveMath.{h,cpp}`)
+  - Builds a 64-bit `rowMask[64]` for `BLOCK_STRUCTURE` on incremental `16×16` updates (replacing nested byte loops with bitmask tests).
+  - Hoists map pointers and switches on `moveDef.speedModClass` once per rectangle in `FillRectSpeedMods`.
+  - Pre-resizes `results` in `FloodFillRangeIsBlocked` to avoid per-square `emplace_back` capacity checks.
+  - Result: **`-48%`** leaf samples in `QTPFS::NodeLayer::Update` (`82 → 43`).
+- **`CLosHandler::Update` + `CLosMap`** (`rts/Sim/Misc/LosHandler.{h,cpp}`, `rts/Sim/Misc/LosMap.cpp`)
+  - Template-specializes `ILosType::UpdateUnitsFast<TYPE>` with compile-time `sightOnly` / `isRaycast` flags and a fast reject path when `unit->los[TYPE] == nullptr` and `radius <= 0`.
+  - **Pitfall fixed:** `CLosHandler::Init()` assigns `losTypes[4] = &seismic` and `losTypes[5] = &jammer`, which is swapped relative to `enum LosType` (`LOS_TYPE_JAMMER = 4`, `LOS_TYPE_SEISMIC = 5`). Always dispatch on `lt->type`, **not** the array index `idx`.
+  - Hoists `rect` coordinates outside `CheckOverlap` in `UpdateHeightMapSynced` with an empty-cache early return.
+  - Combines `(angle, bonus = LOS_BONUS_HEIGHT * invR)` in `RaycastPrecalc` (eliminates duplicate `isqrtTableLookup` in `CastLos`, preserving exact `(dh + LOS_BONUS_HEIGHT) * invR` float math) and scans `losRaySquares` in 8-byte `uint64_t` chunks for RLE emission.
+  - Result: **`-77%`** leaf samples in `CLosHandler::Update` (`86 → 0` in `CLosHandler::Update`, `20` total in `UpdateUnitsFast<0/1>`).
+- **`CUnitScript::TickAllAnims`** (`rts/Sim/Units/Scripts/UnitScript.cpp`)
+  - Uses order-preserving `std::remove_if` compaction so `anims` stays sorted across frames.
+  - Skips sorting when `std::is_sorted`, uses insertion sort for `<= 24` anims, and replaces `std::invoke` function-pointer table dispatch with an inlineable `switch (ai.animType)`.
+  - Result: `std::__introsort(... TickAllAnims ...)` dropped `22 → 0`.
+- **Shield Callback Fast Path** (`rts/ExternalAI/SSkirmishAICallbackImpl.cpp`)
+  - Replaces `dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId])` with `w != nullptr && w->weaponDef->isShield` + `static_cast` in `skirmishAiCallback_Unit_Weapon_getShieldPower`.
+  - Result: `__dynamic_cast` and `getShieldPower` leaf samples dropped to `0`.
+- **Lazy `LocalModelPiece::modelSpaceMat` & Zero-Rotation `ComposeTransform`** (`rts/Rendering/Models/LocalModelPiece.{hpp,cpp}`, `rts/Rendering/Models/3DModelPiece.cpp`)
+  - Defers `modelSpaceTra.ToMatrix()` until `GetModelSpaceMatrix()` is actually called (99% of headless callers only read `modelSpaceTra`).
+  - Fast-paths `r == ZeroVector` in `S3DModelPiece::ComposeTransform`.
+- **Interned SoA `LuaRulesParams::FastParams`** (`rts/Lua/LuaRulesParams.{h,cpp}`, `rts/Lua/LuaHandleSynced.h`, `rts/Lua/LuaSyncedRead.cpp`, `rts/Lua/LuaSyncedCtrl.cpp`, `rts/Game/UI/SelectionKeyHandler.cpp`)
+  - Replaces per-unit `emilib::HashMap<std::string, Param>` and temporary `std::string` allocations with a namespace-scope open-addressed key interner (`std::deque<std::string>` + power-of-two `uint32_t` slots) and per-object SoA `keys`/`values` vectors, plus single-pass `FindCStr`.
+  - Result: `skirmishAiCallback_Unit_getRulesParamFloat` dropped **`-38%`** (`29 → 18` leaf samples).
+  - *Note for upstreaming:* this branch marks `FastParams::{keys,values}` as `CR_IGNORED` for headless RL. Upstreaming to mainline Recoil would add proper `creg` save/load serialization.
+
+### B. RL / Headless-Only Optimizations
+
+- **Fork Server & Clean Exit Hook** (`rts/System/ForkServer.{h,cpp}`, `rts/Game/Game.cpp`, `rts/Game/PreGame.cpp`)
+  - Fast episode spawning via `SPRING_FORK_SERVER_DIR` and deterministic clean shutdown at `SPRING_HEADLESS_EXIT_FRAME` (enables reliable LLVM PGO `.profraw` flushing).
+- **Native Hardware Math + ThinLTO + PGO** (`patches/streflop_headless_fast.patch`, `CMakeLists.txt`)
+  - Routes `math::` helpers in `streflop_cond.h` to hardware `std::` math under `HEADLESS_FAST`, paired with `-mcpu=native -ffp-contract=fast`, Apple Clang `-flto=thin`, and LLVM PGO.
+- **LuaJIT 2.1 Drop-in + Fast Alloc Accounting** (`rts/lib/lua/CMakeLists.txt`, `rts/lib/lua/include/LuaUser.cpp`, `rts/Lua/LuaMemPool.cpp`, `rts/Lua/LuaHandleSynced.cpp`)
+  - Replaces `SyncedPairs`/`SyncedNext` C wrapper with native LuaJIT `pairs`/`next` (opt back in via `HEADLESS_FAST_SYNCED_NEXT=1`).
+  - Replaces 6 seq_cst atomics per Lua alloc/free in `spring_lua_alloc` with a single `memory_order_relaxed` `fetch_add`/`fetch_sub` preserving `MAX_ALLOC_BYTES` and `spring_lua_alloc_skip_gc()`.
+  - Skips unused `isAllocInternal`/`allocStats` tracking and fallback `memset` in `LuaMemPool`.
+- **Verified-Safe Zero-K Cosmetic/Telemetry Gadget Skipping** (`rts/Lua/LuaVFS.cpp`, `rts/Lua/LuaHandleSynced.cpp`)
+  - Controlled by `HEADLESS_FAST_STRIP_COSMETICS` (default on; set `0` to disable).
+  - **Tier-2 additions:** `dbg_command_checker.lua`, `unit_retexture_custom_param.lua`, `lups_cloak_fx.lua`, `lups_wrapper.lua`, `map_texture_generator_generic.lua`, `api_widget_events.lua`, `terrain_texture_handler.lua`, and `endgame_graphs.lua`.
+  - **Important safety notes for anyone adapting this list:**
+    - **DO NOT skip `lups_shield.lua`**: it sets `shieldHitFrame`, which `unit_shield_charge.lua` reads for gameplay shield recharge delay.
+    - **Skipping `terrain_texture_handler.lua` requires stubs**: `unit_terraform.lua` calls `GG.TerrainTexture.UpdateAll` and `GG.Terrain_Texture_changeBlockList` without nil-guards, so `ApplyHeadlessStripCosmetics` installs no-op stubs.
+    - **`endgame_graphs.lua`** is safe to skip for headless RL (`unit_mex_overdrive.lua` nil-guards `GG.EndgameGraphs`) and prevents `team->modParams` from growing with hundreds of stats-history entries.
+
+---
+
+## 2. Benchmarks & Empirical Findings (Apple Silicon ARM64, Zero-K)
+
+### Tier-2 vs Tier-1 Baseline (`HEADLESS_FAST_LUAJIT_JIT=0`, max 2 concurrent procs)
+
+Measured with `FixedRNGSeed=42`, fixed `GameID`, and identical recorded command streams, reporting exact child CPU time (`ru_utime + ru_stime`) and wall-clock FPS:
+
+| Workload | Rounds | Baseline Median | Tier-2 Median | CPU Gain | Wall FPS Gain |
+| --- | :---: | --- | --- | :---: | :---: |
+| **SelfPlay Exact-Replay `18k`** (`TitanDuel_V3`) | 5 | `7.74s` cpu (`2,394` wFPS) | `7.10s` cpu (`2,720` wFPS) | **`+9.0%`** | **`+13.6%`** |
+| **CircuitAI-fast vs CircuitAI-fast `24k`** (`Onyx Cauldron 2.2.2`) | 3 | `13.92s` cpu (`1,290` wFPS) | `12.33s` cpu (`1,544` wFPS) | **`+12.8%`** | **`+19.7%`** |
+| **RL vs CircuitAI-fast `18k`** (`TitanDuel_V3`, frame-normalized)* | 3 | `0.429 s/1k` cpu | `0.417 s/1k` cpu | **`+2.9%`** | — |
+
+*\*Workload C matches ended at different frame counts (`14.1k–18k`).*
+
+### Determinism Proof
+
+SHA-256 hash of `(frame, sorted unit id/def_id/x/z/hp, eco)` sampled every 300 frames against Tier-1 baseline:
+- `TitanDuel_V3` (`9,600f`, 45v40 combat): `47c037a70c072741bc43dd99` — **EXACT MATCH**
+- `Onyx Cauldron 2.2.2` (`6,000f`, 26v25 combat): `8cd485af63662ee550cc2e16` — **EXACT MATCH**
+- `18,000f` `infolog.txt` audit: **0 crashes, 0 Lua errors, 0 skipped-gadget warnings**.
+
+### Key Lesson: LuaJIT `JIT=0` Beats `JIT=1` on Zero-K Synced Lua
+
+Even **after** removing `SyncedNext` NYI aborts, enabling LuaJIT's trace compiler (`HEADLESS_FAST_LUAJIT_JIT=1`) was **`-15.5%` slower in CPU time** than interpreter mode (`JIT=0`) across 3/3 paired exact-replay `18k` rounds (`10.98s` vs `9.28s` median CPU). Zero-K's synced Lua crosses the Lua↔C API boundary constantly (`GameFrame`, `AllowCommand`, `UnitDamaged`, `CLuaUnitScript` coroutines), causing frequent side exits (`lj_vm_exit_interp`, `lj_cont_stitch`) and trace-compilation churn. **Keep `HEADLESS_FAST_LUAJIT_JIT=0` (default)** — LuaJIT's ARM64 assembly interpreter is the sweet spot.
+
+### Remaining Amdahl Ceiling (`sample`, 2,118 active leaf samples)
+
+| Category | Share of Active Leaf CPU |
+| --- | :---: |
+| `Lua/LuaJIT/LuaAPI` (Zero-K synced gameplay Lua) | **`53.3%`** |
+| `LOS/Radar` (mostly raycasting) | `11.8%` |
+| `MoveTypes/QuadField` | `8.1%` |
+| `Other` | `7.3%` |
+| `Pathing (QTPFS)` | `5.6%` |
+| `UnitScript/Pieces` | `5.0%` |
+| `UnitHandler/CAI/Helper` | `4.0%` |
+| `Weapons/Proj/TraceRay` | `3.3%` |
+| `AI_Bridge/Callback` | `1.7%` |
+
+Further large pure-engine gains are capped by Amdahl's law unless hot Zero-K synced Lua gadgets are trimmed or ported to C++.
+
+---
+
+## 3. Build Instructions (Two-Stage Apple Clang ThinLTO + PGO)
+
+First apply the submodule patch for `streflop`:
+
+```bash
+git -C rts/lib/streflop apply ../../patches/streflop_headless_fast.patch
+```
+
+### Stage 1 — Instrumented Build
+
+```bash
+cmake -G Ninja -S . -B build-pgo-gen \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/usr/bin/clang \
+  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+  -DHEADLESS_FAST=ON \
+  -DHEADLESS_FAST_LUAJIT=ON \
+  -DLUAJIT_INCLUDE_DIR=/opt/homebrew/opt/luajit/include \
+  -DLUAJIT_LIBRARY=/path/to/libluajit.a \
+  -DSYNCCHECK=OFF -DAI_TYPES=NATIVE \
+  -DBUILD_TESTS=OFF -DBUILD_DOCS=OFF -DLTO=OFF \
+  -DVERSION_OVERRIDE=2026.09.03 \
+  -DCMAKE_C_FLAGS="-fprofile-instr-generate" \
+  -DCMAKE_CXX_FLAGS="-fprofile-instr-generate" \
+  -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"
+
+ninja -C build-pgo-gen -j4 spring-headless
+```
+
+Run representative matches with `LLVM_PROFILE_FILE=/path/to/pgo-%p.profraw` and `SPRING_HEADLESS_EXIT_FRAME=15000` (clean exit ensures `.profraw` flushes), then merge:
+
+```bash
+xcrun llvm-profdata merge -output=merged.profdata pgo-*.profraw
+```
+
+### Stage 2 — Final ThinLTO + PGO Build
+
+```bash
+cmake -G Ninja -S . -B build-tier2 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/usr/bin/clang \
+  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+  -DHEADLESS_FAST=ON \
+  -DHEADLESS_FAST_LUAJIT=ON \
+  -DLUAJIT_INCLUDE_DIR=/opt/homebrew/opt/luajit/include \
+  -DLUAJIT_LIBRARY=/path/to/libluajit.a \
+  -DSYNCCHECK=OFF -DAI_TYPES=NATIVE \
+  -DBUILD_TESTS=OFF -DBUILD_DOCS=OFF -DLTO=OFF \
+  -DVERSION_OVERRIDE=2026.09.03 \
+  -DCMAKE_C_FLAGS="-flto=thin -fprofile-instr-use=/path/to/merged.profdata -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled" \
+  -DCMAKE_CXX_FLAGS="-flto=thin -fprofile-instr-use=/path/to/merged.profdata -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled" \
+  -DCMAKE_EXE_LINKER_FLAGS="-flto=thin"
+
+ninja -C build-tier2 -j4 spring-headless
+```
+
+*(Note on macOS: always `rm -f <dst>` before `cp <src> <dst>` when replacing a Mach-O executable to avoid vnode code-signing `SIGKILL -9`.)*
+
+---
+
+## 4. Runtime Environment Variables
+
+| Variable | Default | Effect |
+| --- | :---: | --- |
+| `HEADLESS_FAST_LUAJIT_JIT` | `0` | `0` = ARM64 interpreter (recommended, faster); `1` = enable JIT trace compiler. |
+| `HEADLESS_FAST_STRIP_COSMETICS` | `1` | `1` = skip verified-safe cosmetic/telemetry gadgets + stub `TerrainTexture`; `0` = load all gadgets. |
+| `HEADLESS_FAST_SYNCED_NEXT` | `0` | `1` = re-enable Recoil's `SyncedPairs`/`SyncedNext` key-type warning wrapper. |
+| `SPRING_HEADLESS_EXIT_FRAME` | `0` | Cleanly sets `globalQuit = true` at the given frame (useful for PGO/benchmarks). |
+| `SPRING_FORK_SERVER_DIR` | unset | Enables `ForkServer` fast-reset IPC mode when set. |
