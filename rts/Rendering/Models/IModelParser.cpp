@@ -68,6 +68,18 @@ static void RegisterModelFormats(CModelLoader::ParsersType& parsers) {
 	parsers.emplace_back("gltf", &gGLTFParser);
 	parsers.emplace_back("glb", &gGLTFParser);
 
+#ifdef HEADLESS_FAST
+	// Avoid constructing Assimp::Importer (~35 ms) just to filter down to the static whitelist.
+	static constexpr std::array<const char*, 5> kAssimpWhitelist = {
+		"3ds", "dae", "lwo", "obj", "blend"
+	};
+	for (const char* ext : kAssimpWhitelist) {
+		parsers.emplace_back(ext, &gAssParser);
+	}
+	LOG("[%s] supported (Assimp) model formats (HEADLESS_FAST): *.3ds;*.dae;*.lwo;*.obj;*.blend;", __func__);
+	return;
+#endif
+
 	std::string extension;
 	std::string extensions;
 	std::string enabledExtensions;

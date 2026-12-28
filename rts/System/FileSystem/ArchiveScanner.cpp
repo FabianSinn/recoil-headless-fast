@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <memory>
 #include <random>
 #include <chrono>
@@ -464,7 +465,11 @@ void CArchiveScanner::ScanAllDirs()
 #endif
 
 	ScanDirs(scanDirs);
+#ifdef HEADLESS_FAST
+	WriteCache();
+#else
 	WriteCacheData(GetFilepath());
+#endif
 }
 
 
@@ -473,7 +478,9 @@ void CArchiveScanner::ScanDirs(const std::vector<std::string>& scanDirs)
 	std::lock_guard<decltype(scannerMutex)> lck(scannerMutex);
 	std::deque<std::string> foundArchives;
 
+#ifndef HEADLESS_FAST
 	isDirty = true;
+#endif
 
 	// scan for all archives
 	for (const std::string& dir: scanDirs) {
@@ -621,6 +628,62 @@ void CArchiveScanner::ReadCache()
 
     cacheFile = FileSystem::EnsurePathSepAtEnd(FileSystem::GetCacheDir()) + IntToString(INTERNAL_VER, "ArchiveCache%i.lua");
 
+#ifdef HEADLESS_FAST
+	bool loadedCurrentCache = false;
+	const std::string cacheName = IntToString(INTERNAL_VER, "ArchiveCache%i.lua");
+
+	if (const char* envCache = std::getenv("HEADLESS_FAST_ARCHIVE_CACHE"); envCache != nullptr && envCache[0] != '\0') {
+		const std::string envCacheStr(envCache);
+		if (FileSystem::FileExists(envCacheStr)) {
+			loadedCurrentCache = ReadCacheData(envCacheStr);
+		}
+	}
+
+	if (!loadedCurrentCache && FileSystem::FileExists(cacheFile)) {
+		loadedCurrentCache = ReadCacheData(GetFilepath());
+	}
+
+	if (!loadedCurrentCache) {
+		for (const std::string& dataDir : dataDirLocater.GetDataDirPaths()) {
+			const std::string candidate = FileSystem::EnsurePathSepAtEnd(dataDir) + "cache/" + cacheName;
+			if (candidate == cacheFile)
+				continue;
+			if (FileSystem::FileExists(candidate) && ReadCacheData(candidate)) {
+				loadedCurrentCache = true;
+				break;
+			}
+		}
+	}
+
+	if (!loadedCurrentCache) {
+		// Fall back to previous cache versions if no current cache was found in any data dir.
+		std::array prevCacheFiles {
+			FileSystem::EnsurePathSepAtEnd(FileSystem::GetCacheDir()) + IntToString(INTERNAL_VER - 1, "ArchiveCache%i.lua"),
+			FileSystem::EnsurePathSepAtEnd(FileSystem::GetCacheDir()) + IntToString(INTERNAL_VER - 2, "ArchiveCache%i.lua"),
+			FileSystem::EnsurePathSepAtEnd(FileSystem::GetCacheDir()) + IntToString(INTERNAL_VER - 3, "ArchiveCache%i.lua")
+		};
+
+		for (const auto& prevCacheFile : prevCacheFiles) {
+			if (!ReadCacheData(prevCacheFile, true))
+				continue;
+
+			brokenArchives.clear();
+			brokenArchivesIndex.clear();
+
+			for (auto& ai : archiveInfos) {
+				ai.checksum = sha512::NULL_RAW_DIGEST;
+				ai.hashed = false;
+				ai.filesInfo.clear();
+			}
+
+			poolFilesInfo.clear();
+			isDirty = true;
+			break;
+		}
+	}
+
+	ScanAllDirs();
+#else
 	if (!FileSystem::FileExists(cacheFile)) {
 		// Try to save initial scanning of assets, but will have to redo hashing
 		// as the previous version had bugs in that area
@@ -655,12 +718,17 @@ void CArchiveScanner::ReadCache()
 
 	ReadCacheData(GetFilepath());
 	ScanAllDirs();
+#endif
 }
 
 void CArchiveScanner::WriteCache()
 {
 	if (!isDirty)
 		return;
+#ifdef HEADLESS_FAST
+	if (const char* noWrite = std::getenv("HEADLESS_FAST_NO_CACHE_WRITE"); noWrite != nullptr && noWrite[0] == '1')
+		return;
+#endif
 
 	WriteCacheData(GetFilepath());
 }

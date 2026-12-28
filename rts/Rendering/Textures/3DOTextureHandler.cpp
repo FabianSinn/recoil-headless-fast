@@ -41,6 +41,12 @@ static constexpr auto DEFAULT_NUM_OF_TEXTURE_LEVELS = 4;
 void C3DOTextureHandler::Init()
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	// Headless never renders 3DO models; keep only the default fallback entry
+	// instead of loading unittextures/tatex/*.bmp and building 4096x4096 atlases.
+	textures["___dummy___"] = UnitTexture(0.0f, 0.0f, 1.0f, 1.0f);
+	return;
+#endif
 	std::vector<TexFile> texFiles = LoadTexFiles();
 
 	// TODO: make this use TextureAtlas directly

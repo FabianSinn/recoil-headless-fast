@@ -36,12 +36,24 @@ CDirArchive::CDirArchive(const std::string& archiveName)
 
 	const std::vector<std::string>& found = dataDirsAccess.FindFiles(dirName, "*", FileQueryFlags::RECURSE);
 
+#ifdef HEADLESS_FAST
+	files.reserve(found.size());
+	lcNameIndex.reserve(found.size());
+	const bool isAbsArchive = FileSystem::IsAbsolutePath(archiveName);
+#endif
+
 	for (const std::string& f: found) {
 		// effectively stores the filename of f
 		std::string origName(f, dirName.length());
 
 		// all variables here will use forward slashes, no need for conversion
+#ifdef HEADLESS_FAST
+		// FindFiles on an absolute dirName already returns verified absolute file paths;
+		// skip per-file LocateFile() which would re-stat every file in the archive.
+		std::string rawFileName = isAbsArchive ? f : dataDirsAccess.LocateFile(dirName + origName);
+#else
 		std::string rawFileName = dataDirsAccess.LocateFile(dirName + origName);
+#endif
 		files.emplace_back(Files{origName, std::move(rawFileName), -1, 0});
 
 		// convert to lowercase and store

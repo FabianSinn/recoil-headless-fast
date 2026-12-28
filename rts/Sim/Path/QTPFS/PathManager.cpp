@@ -312,7 +312,13 @@ std::int64_t QTPFS::PathManager::Finalize() {
 	const spring_time t0 = spring_gettime();
 
 	{
+#ifdef HEADLESS_FAST
+		// Run Load() directly on the main thread; PMLoadScreen::Show spawns a
+		// thread and polls with sleep_for(50ms), adding up to 50 ms of idle stall.
+		Load();
+#else
 		pmLoadScreen.Show(&PathManager::Load, this);
+#endif
 	}
 
 	const spring_time t1 = spring_gettime();
@@ -452,6 +458,7 @@ void QTPFS::PathManager::Load() {
 	// numPrevExecutedSearches.resize(teamHandler.ActiveTeams() + 1, 0);
 
 	{
+#ifndef HEADLESS_FAST
 		const sha512::raw_digest mapCheckSum = archiveScanner->GetArchiveCompleteChecksumBytes(gameSetup->mapName);
 		const sha512::raw_digest modCheckSum = archiveScanner->GetArchiveCompleteChecksumBytes(gameSetup->modName);
 
@@ -459,6 +466,7 @@ void QTPFS::PathManager::Load() {
 		sha512::hex_digest modCheckSumHex;
 		sha512::dump_digest(mapCheckSum, mapCheckSumHex);
 		sha512::dump_digest(modCheckSum, modCheckSumHex);
+#endif
 
 		InitNodeLayersThreaded(MAP_RECTANGLE);
 
@@ -515,8 +523,12 @@ void QTPFS::PathManager::Load() {
 		const char* fmtString = "[PathManager::%s] Complete. Used %u threads for %u node-layers";
 		snprintf(loadMsg, sizeof(loadMsg), fmtString, __func__, ThreadPool::GetNumThreads(), nodeLayers.size());
 
+#ifdef HEADLESS_FAST
+		LOG("%s", loadMsg);
+#else
 		pmLoadScreen.AddMessage(loadMsg);
 		pmLoadScreen.Kill();
+#endif
 	}
 }
 
@@ -566,7 +578,11 @@ void QTPFS::PathManager::InitNodeLayersThreaded(const SRectangle& rect) {
 	char loadMsg[512] = {'\0'};
 	const char* fmtString = "[PathManager::%s] using %u threads for %u node-layers";
 	snprintf(loadMsg, sizeof(loadMsg), fmtString, __func__, ThreadPool::GetNumThreads(), nodeLayers.size());
+#ifdef HEADLESS_FAST
+	LOG("%s", loadMsg);
+#else
 	pmLoadScreen.AddMessage(loadMsg);
+#endif
 
 	// #ifndef NDEBUG
 	// const char* preFmtStr = "  initializing node-layer %u";

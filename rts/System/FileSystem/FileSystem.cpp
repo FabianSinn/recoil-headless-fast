@@ -688,10 +688,83 @@ namespace Impl {
 			}
 		}, std::move(dirIterator));
 	}
+#if defined(HEADLESS_FAST) && !defined(_WIN32)
+	// Fast POSIX directory walk for wildcard ".*" queries (e.g. mounting .sdd archives):
+	// avoids std::filesystem::path allocations, lexically_relative(), std::regex_match(),
+	// and per-file stat() syscalls when dirent::d_type is populated (APFS/ext4/tmpfs).
+	void FindFilesPosixAll(std::vector<std::string>& matches, const std::string& fullPrefix, const std::string& relPrefix, int flags)
+	{
+		DIR* dp = opendir(fullPrefix.c_str());
+		if (dp == nullptr)
+			return;
+
+		const bool onlyDirs = (flags & FileQueryFlags::ONLY_DIRS) != 0;
+		const bool includeDirs = (flags & FileQueryFlags::INCLUDE_DIRS) != 0;
+		const bool recurse = (flags & FileQueryFlags::RECURSE) != 0;
+
+		std::string fullPath;
+		std::string relPath;
+
+		while (struct dirent* ep = readdir(dp)) {
+			const char* name = ep->d_name;
+			if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0')))
+				continue;
+
+			bool isDir = false;
+			if (ep->d_type == DT_DIR) {
+				isDir = true;
+			} else if (ep->d_type == DT_REG) {
+				isDir = false;
+			} else {
+				fullPath.assign(fullPrefix);
+				fullPath.append(name);
+				struct stat info;
+				if (stat(fullPath.c_str(), &info) != 0)
+					continue;
+				isDir = S_ISDIR(info.st_mode);
+			}
+
+			if (!isDir) {
+				if (!onlyDirs) {
+					relPath.assign(relPrefix);
+					relPath.append(name);
+					matches.emplace_back(std::move(relPath));
+				}
+			} else {
+				if (includeDirs) {
+					relPath.assign(relPrefix);
+					relPath.append(name);
+					relPath.push_back('/');
+					matches.emplace_back(std::move(relPath));
+				}
+				if (recurse) {
+					fullPath.assign(fullPrefix);
+					fullPath.append(name);
+					fullPath.push_back('/');
+					relPath.assign(relPrefix);
+					relPath.append(name);
+					relPath.push_back('/');
+					FindFilesPosixAll(matches, fullPath, relPath, flags);
+				}
+			}
+		}
+
+		closedir(dp);
+	}
+#endif
 }
 
 void FileSystem::FindFiles(std::vector<std::string>& matches, const std::string& dataDir, const std::string& dir, const std::string& regex, int flags)
 {
+#if defined(HEADLESS_FAST) && !defined(_WIN32)
+	if (regex == ".*") {
+		const std::string combined = FileSystem::ForwardSlashes(dataDir + dir);
+		const std::string fullPrefix = combined.empty() ? std::string("./") : FileSystem::EnsurePathSepAtEnd(combined);
+		const std::string relPrefix  = dir.empty() ? std::string() : FileSystem::EnsurePathSepAtEnd(FileSystem::ForwardSlashes(dir));
+		Impl::FindFilesPosixAll(matches, fullPrefix, relPrefix, flags);
+		return;
+	}
+#endif
 	const spring::regex regexPattern(regex);
 #if 1
 	Impl::FindFilesStd(matches, dataDir, dir, regexPattern, flags);

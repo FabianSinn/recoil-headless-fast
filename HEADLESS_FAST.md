@@ -29,7 +29,8 @@ Each step was measured on its own against the step before it.
 | 2. Fork server | New episodes are `fork()`ed from a warm process instead of rebooting the game | 18× faster resets |
 | 3. Clang ThinLTO + profile-guided optimization | Better compiled code than the old GCC build | +14% to +39% |
 | 4. LuaJIT 2.1 (interpreter mode) and trimmed cosmetic scripts | Faster Lua, and skips scripts that only draw effects | +8% to +9% |
-| 5. Bit-exact C++ optimizations | Faster line-of-sight, pathfinding grid updates, unit animation and rules lookups | +9% to +13% (one game), +13% to +20% (AI vs AI) |
+| 5. Bit-exact C++ sim optimizations | Faster line-of-sight, pathfinding grid updates, unit animation and rules lookups | +9% to +13% (one game), +13% to +20% (AI vs AI) |
+| 6. Bit-exact startup & archive loading | Faster `.sdd` scanning/mounting, no unused texture pools or dead startup SHA-512/sleeps | 1.67× faster cold boot, 1.94× faster fork-server warm-up |
 
 ## Is it still the same game?
 
@@ -77,10 +78,17 @@ Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
 ### A. Sync-Safe / Upstreamable to Recoil (Benefits Regular Games & Skirmish AIs)
 
 - **QTPFS `NodeLayer::Update` + `CMoveMath::FillRectSpeedMods`** (`rts/Sim/Path/QTPFS/NodeLayer.cpp`, `rts/Sim/MoveTypes/MoveMath/MoveMath.{h,cpp}`)
-  - Builds a 64-bit `rowMask[64]` for `BLOCK_STRUCTURE` on incremental `16×16` updates (replacing nested byte loops with bitmask tests).
+  - Builds a 64-bit `rowMask[64]` for `BLOCK_STRUCTURE` on incremental `16×16` updates (replacing nested byte loops with bitmask tests) and extends the `FillRectSpeedMods` fast path to frame-0 `isInitialUpdate` map initialization.
   - Hoists map pointers and switches on `moveDef.speedModClass` once per rectangle in `FillRectSpeedMods`.
   - Pre-resizes `results` in `FloodFillRangeIsBlocked` to avoid per-square `emplace_back` capacity checks.
-  - Result: **`-48%`** leaf samples in `QTPFS::NodeLayer::Update` (`82 → 43`).
+  - Result: **`-48%`** leaf samples in `QTPFS::NodeLayer::Update` (`82 → 43`) and faster QTPFS startup.
+- **Fast `.sdd` Directory Enumeration & Mounting** (`rts/System/FileSystem/FileSystem.cpp`, `rts/System/FileSystem/Archives/DirArchive.cpp`, `rts/System/FileSystem/VFSHandler.cpp`)
+  - Adds a POSIX `opendir`/`readdir` fast path using `dirent::d_type` when `FileSystem::FindFiles` is called with wildcard `"*"` (`".*"`), avoiding `std::regex_match`, `std::filesystem::path::lexically_relative`, and redundant `stat()` syscalls on every file.
+  - Pre-reserves `files` / `lcNameIndex` and skips redundant per-file `LocateFile()` checks in `CDirArchive` when the archive path is already absolute.
+  - Skips computing the unused `FileData::size` field via `ar->FileSize(fid)` in `CVFSHandler::AddArchive` (avoids ~15,000 extra `stat()` syscalls when mounting an unpacked game `.sdd`).
+  - Result: mounting Zero-K `.sdd` dropped **`387 ms → 19 ms`** (`20.8×` faster), and cold `ArchiveScanner::ScanAllDirs` dropped **`203 ms → 58 ms`**.
+- **Dead SHA-512 Checksum Removal in `QTPFS::PathManager::Load`** (`rts/Sim/Path/QTPFS/PathManager.cpp`)
+  - Skips computing unused `mapCheckSum` / `modCheckSum` SHA-512 digests over all archive files (their only consumer was commented out upstream).
 - **`CLosHandler::Update` + `CLosMap`** (`rts/Sim/Misc/LosHandler.{h,cpp}`, `rts/Sim/Misc/LosMap.cpp`)
   - Template-specializes `ILosType::UpdateUnitsFast<TYPE>` with compile-time `sightOnly` / `isRaycast` flags and a fast reject path when `unit->los[TYPE] == nullptr` and `radius <= 0`.
   - **Pitfall fixed:** `CLosHandler::Init()` assigns `losTypes[4] = &seismic` and `losTypes[5] = &jammer`, which is swapped relative to `enum LosType` (`LOS_TYPE_JAMMER = 4`, `LOS_TYPE_SEISMIC = 5`). Always dispatch on `lt->type`, **not** the array index `idx`.
@@ -112,6 +120,12 @@ Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
   - Replaces `SyncedPairs`/`SyncedNext` C wrapper with native LuaJIT `pairs`/`next` (opt back in via `HEADLESS_FAST_SYNCED_NEXT=1`).
   - Replaces 6 seq_cst atomics per Lua alloc/free in `spring_lua_alloc` with a single `memory_order_relaxed` `fetch_add`/`fetch_sub` preserving `MAX_ALLOC_BYTES` and `spring_lua_alloc_skip_gc()`.
   - Skips unused `isAllocInternal`/`allocStats` tracking and fallback `memset` in `LuaMemPool`.
+- **Headless Startup Trimming** (`rts/Rendering/Textures/Bitmap.cpp`, `rts/Rendering/Models/IModelParser.cpp`, `rts/Rendering/Textures/3DOTextureHandler.cpp`, `rts/Rendering/Env/Particles/ProjectileDrawer.cpp`, `rts/Sim/Path/QTPFS/PathManager.cpp`, `rts/System/FileSystem/ArchiveScanner.cpp`)
+  - Routes `ITexMemPool::Init` to `TexNoMemPool` (`size = 0`) instead of allocating a 512 MB texture pool.
+  - Registers the 5 hardcoded Assimp whitelist extensions directly in `RegisterModelFormats` without constructing `Assimp::Importer`.
+  - Stubs `C3DOTextureHandler::Init` and `CProjectileDrawer::Init` in headless mode (keeping `LoadWeaponTextures()` intact for weapon explosion generator IDs), eliminating 128 MB atlas buffers and all 16 missing-BMP startup errors.
+  - Runs `QTPFS::PathManager::Load()` directly on the main thread instead of via `PMLoadScreen`'s 50 ms `sleep_for` polling loop.
+  - Allows `CArchiveScanner::ReadCache()` to fall back to a shared `ArchiveCache22.lua` in read-only data directories (or `HEADLESS_FAST_ARCHIVE_CACHE`) and skips rewriting unchanged caches to fresh temp work directories (`ScanAllDirs`: `203 ms → 1 ms`).
 - **Verified-Safe Zero-K Cosmetic/Telemetry Gadget Skipping** (`rts/Lua/LuaVFS.cpp`, `rts/Lua/LuaHandleSynced.cpp`)
   - Controlled by `HEADLESS_FAST_STRIP_COSMETICS` (default on; set `0` to disable).
   - **Tier-2 additions:** `dbg_command_checker.lua`, `unit_retexture_custom_param.lua`, `lups_cloak_fx.lua`, `lups_wrapper.lua`, `map_texture_generator_generic.lua`, `api_widget_events.lua`, `terrain_texture_handler.lua`, and `endgame_graphs.lua`.
@@ -135,6 +149,21 @@ Measured with `FixedRNGSeed=42`, fixed `GameID`, and identical recorded command 
 | **RL vs CircuitAI-fast `18k`** (`TitanDuel_V3`, frame-normalized)* | 3 | `0.429 s/1k` cpu | `0.417 s/1k` cpu | **`+2.9%`** | — |
 
 *\*Workload C matches ended at different frame counts (`14.1k–18k`).*
+
+### Cold Startup & ForkServer Warm-Up (`TitanDuel_V3`, Zero-K, 5 interleaved rounds)
+
+| Metric | Prior `HEADLESS_FAST` | With Startup Patches | Gain |
+| --- | :---: | :---: | :---: |
+| **Engine cold boot** (`t=0 → GameID`, no cache) | `1,888 ms` | **`1,128 ms`** | **`1.67×` (-761 ms)** |
+| **Total Python cold `reset()`** (no cache / cached min) | `2,176 ms` (`2,026 ms` min) | **`1,413 ms`** (`1,268 ms` min) | **`1.54×` (-764 ms)** |
+| `CArchiveScanner::ScanAllDirs` (cold / shared cache) | `203 ms` | **`58 ms` / `1 ms`** | **`3.5×` / `203×`** |
+| `SpringVFS::AddArchive` (`Zero-K` `.sdd`) | `387 ms` | **`19 ms`** | **`20.8×` (-369 ms)** |
+| `QTPFS::PathManager::Load` | `215 ms` | **`155 ms`** | **`-60 ms`** |
+| `BMP::Load` / `groundFX` startup errors | `16` | **`0`** | clean log |
+| **`RecoilForkServer` warm-up** (no cache / shared cache) | `1,833 ms` | **`1,092 ms` / `944 ms`** | **`1.68×` / `1.94×`** |
+| **`RecoilForkServer` warm `reset()`** (vs CircuitAI) | `279 ms` | **`239 ms`** | **`-41 ms` (-14.5%)** |
+
+*Tip:* If you keep maps or game data unpacked (`.sdd`), pointing `HEADLESS_FAST_ARCHIVE_CACHE` at a pre-generated `ArchiveCache22.lua` (or placing it under `<dataDir>/cache/`) cuts `ScanAllDirs` to `1 ms` even when every worker uses a fresh temporary working directory.
 
 ### Determinism Proof
 
@@ -234,3 +263,5 @@ ninja -C build-tier2 -j4 spring-headless
 | `HEADLESS_FAST_SYNCED_NEXT` | `0` | `1` = re-enable Recoil's `SyncedPairs`/`SyncedNext` key-type warning wrapper. |
 | `SPRING_HEADLESS_EXIT_FRAME` | `0` | Cleanly sets `globalQuit = true` at the given frame (useful for PGO/benchmarks). |
 | `SPRING_FORK_SERVER_DIR` | unset | Enables `ForkServer` fast-reset IPC mode when set. |
+| `HEADLESS_FAST_ARCHIVE_CACHE` | unset | Optional path to a shared read-only `ArchiveCache22.lua` (otherwise searches read-only data dirs automatically). |
+| `HEADLESS_FAST_NO_CACHE_WRITE` | `0` | `1` = never write `ArchiveCache22.lua` to the temp working directory. |

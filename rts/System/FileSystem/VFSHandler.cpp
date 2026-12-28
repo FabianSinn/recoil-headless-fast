@@ -177,7 +177,13 @@ bool CVFSHandler::AddArchive(const std::string& archiveName, bool overwrite)
 
 	for (unsigned fid = 0; fid != ar->NumFiles(); ++fid) {
 		std::string name = StringToLower(ar->FileName(fid));
+#ifdef HEADLESS_FAST
+		// FileData::size is never read by any VFSHandler caller; skip per-file FileSize()
+		// which triggers an individual stat() syscall for every file in .sdd archives.
+		constexpr int size = 0;
+#else
 		const auto size = ar->FileSize(fid);
+#endif
 
 		if (!overwrite) {
 			const auto pred = [](const FileEntry& a, const FileEntry& b) { return (a.first < b.first); };

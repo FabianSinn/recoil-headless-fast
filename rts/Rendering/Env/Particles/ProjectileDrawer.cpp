@@ -200,6 +200,63 @@ void CProjectileDrawer::Init() {
 	textureAtlas  = new CTextureAtlas(CTextureAtlas::ATLAS_ALLOC_MP_LEGACY, 0, 0, "ExplosFXAtlas", true);
 	groundFXAtlas = new CTextureAtlas(CTextureAtlas::ATLAS_ALLOC_MP_LEGACY, 0, 0, "GroundFXAtlas", true);
 
+#ifdef HEADLESS_FAST
+	// Headless never renders projectiles or ground FX: skip parsing resources.lua,
+	// loading/packing texture bitmaps, creating GL textures/FBOs, and compiling shaders.
+	// Point all atlas texture pointers at DefaultAtlasTexture and still run
+	// LoadWeaponTextures() so weapon explosion generator IDs remain initialized.
+	flaretex        = &textureAtlas->GetTexture("flare");
+	explotex        = &textureAtlas->GetTexture("explo");
+	explofadetex    = &textureAtlas->GetTexture("explofade");
+	heatcloudtex    = &textureAtlas->GetTexture("heatcloud");
+	laserendtex     = &textureAtlas->GetTexture("laserend");
+	laserfallofftex = &textureAtlas->GetTexture("laserfalloff");
+	randdotstex     = &textureAtlas->GetTexture("randdots");
+	smoketrailtex   = &textureAtlas->GetTexture("smoketrail");
+	waketex         = &textureAtlas->GetTexture("wake");
+	perlintex       = &textureAtlas->GetTexture("perlintex");
+	flametex        = &textureAtlas->GetTexture("flame");
+
+	smokeTextures.reserve(12);
+	for (int i = 0; i < 12; i++) {
+		smokeTextures.push_back(&textureAtlas->GetTexture("ismoke" + IntToString(i, "%02i")));
+	}
+
+	sbtrailtex         = &textureAtlas->GetTextureWithBackup("sbtrailtexture",         "smoketrail"    );
+	missiletrailtex    = &textureAtlas->GetTextureWithBackup("missiletrailtexture",    "smoketrail"    );
+	muzzleflametex     = &textureAtlas->GetTextureWithBackup("muzzleflametexture",     "explo"         );
+	repulsetex         = &textureAtlas->GetTextureWithBackup("repulsetexture",         "explo"         );
+	dguntex            = &textureAtlas->GetTextureWithBackup("dguntexture",            "flare"         );
+	flareprojectiletex = &textureAtlas->GetTextureWithBackup("flareprojectiletexture", "flare"         );
+	sbflaretex         = &textureAtlas->GetTextureWithBackup("sbflaretexture",         "flare"         );
+	missileflaretex    = &textureAtlas->GetTextureWithBackup("missileflaretexture",    "flare"         );
+	beamlaserflaretex  = &textureAtlas->GetTextureWithBackup("beamlaserflaretexture",  "flare"         );
+	bubbletex          = &textureAtlas->GetTextureWithBackup("bubbletexture",          "circularthingy");
+	geosquaretex       = &textureAtlas->GetTextureWithBackup("geosquaretexture",       "circularthingy");
+	gfxtex             = &textureAtlas->GetTextureWithBackup("gfxtexture",             "circularthingy");
+	projectiletex      = &textureAtlas->GetTextureWithBackup("projectiletexture",      "circularthingy");
+	repulsegfxtex      = &textureAtlas->GetTextureWithBackup("repulsegfxtexture",      "circularthingy");
+	sphereparttex      = &textureAtlas->GetTextureWithBackup("sphereparttexture",      "circularthingy");
+	torpedotex         = &textureAtlas->GetTextureWithBackup("torpedotexture",         "circularthingy");
+	wrecktex           = &textureAtlas->GetTextureWithBackup("wrecktexture",           "circularthingy");
+	plasmatex          = &textureAtlas->GetTextureWithBackup("plasmatexture",          "circularthingy");
+
+	groundflashtex = &groundFXAtlas->GetTexture("groundflash");
+	groundringtex  = &groundFXAtlas->GetTexture("groundring");
+	seismictex     = &groundFXAtlas->GetTexture("seismic");
+
+	for (int a = 0; a < 4; ++a) { perlinBlend[a] = 0.0f; }
+	for (int a = 0; a < 8; ++a) { perlinBlendTex[a] = 0; }
+	drawPerlinTex = false;
+
+	renderProjectiles.reserve(projectileHandler.maxParticles + projectileHandler.maxNanoParticles);
+	for (auto& mr : modelRenderers) { mr.Clear(); }
+
+	LoadWeaponTextures();
+	wantSoften = configHandler->GetInt("SoftParticles");
+	return;
+#endif
+
 	LuaParser resourcesParser("gamedata/resources.lua", SPRING_VFS_MOD_BASE, SPRING_VFS_ZIP);
 	LuaParser mapResParser("gamedata/resources_map.lua", SPRING_VFS_MAP_BASE, SPRING_VFS_ZIP);
 

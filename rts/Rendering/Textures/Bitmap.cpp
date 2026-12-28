@@ -355,6 +355,10 @@ public:
 void ITexMemPool::Init(size_t size)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	// Headless never uploads textures; use TexNoMemPool instead of allocating a 512 MB pool.
+	size = 0;
+#endif
 	if (size == 0) {
 		if (dynamic_cast<TexNoMemPool*>(texMemPool.get()) == nullptr)
 			texMemPool = std::make_unique<TexNoMemPool>();

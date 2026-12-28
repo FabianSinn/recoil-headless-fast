@@ -187,6 +187,113 @@ bool QTPFS::NodeLayer::Update(UpdateThreadData& threadData, bool isInitialUpdate
 	const int blockRectW = blockRect.GetWidth();
 	const int blockRectH = blockRect.GetHeight();
 	const int rectArea = r.GetArea();
+	if (isInitialUpdate && !isSubmersible && rectArea > 0) {
+		bool anyStructBlock = false;
+		const std::uint8_t* bbData = blockBits.data();
+		const int bbSize = blockRectW * blockRectH;
+		for (int i = 0; i < bbSize; ++i) {
+			if ((bbData[i] & CMoveMath::BLOCK_STRUCTURE) != 0) {
+				anyStructBlock = true;
+				break;
+			}
+		}
+
+		thread_local std::vector<std::uint8_t> initBlockedBuf;
+		thread_local std::vector<float> initSpeedModBuf;
+		initSpeedModBuf.resize(rectArea);
+
+		if (anyStructBlock) {
+			thread_local std::vector<std::uint8_t> rowHasBlock;
+			rowHasBlock.assign(blockRectH, 0);
+			for (int z = 0; z < blockRectH; ++z) {
+				const std::uint8_t* row = bbData + z * blockRectW;
+				for (int x = 0; x < blockRectW; ++x) {
+					if ((row[x] & CMoveMath::BLOCK_STRUCTURE) != 0) {
+						rowHasBlock[z] = 1;
+						break;
+					}
+				}
+			}
+
+			initBlockedBuf.resize(rectArea);
+			const int maxClampX = mapDims.mapxm1 - md->xsizeh;
+			const int maxClampZ = mapDims.mapym1 - md->zsizeh;
+			unsigned int idx = 0;
+			for (unsigned int hmz = r.z1; hmz < r.z2; ++hmz) {
+				const int chmz = std::clamp(int(hmz), md->zsizeh, maxClampZ);
+				const int zmin = (chmz - md->zsizeh) - blockRect.z1;
+				const int zmax = (chmz + md->zsizeh) - blockRect.z1;
+				bool anyRowInSpan = false;
+				for (int z = zmin; z <= zmax; z += 2) {
+					if (rowHasBlock[z]) { anyRowInSpan = true; break; }
+				}
+				if (!anyRowInSpan) {
+					std::memset(initBlockedBuf.data() + idx, 0, r.x2 - r.x1);
+					idx += (r.x2 - r.x1);
+					continue;
+				}
+				for (unsigned int hmx = r.x1; hmx < r.x2; ++hmx, ++idx) {
+					const int chmx = std::clamp(int(hmx), md->xsizeh, maxClampX);
+					const int xmin = (chmx - md->xsizeh) - blockRect.x1;
+					const int xmax = (chmx + md->xsizeh) - blockRect.x1;
+					std::uint8_t blocked = 0;
+					for (int z = zmin; z <= zmax; z += 2) {
+						if (!rowHasBlock[z])
+							continue;
+						const std::uint8_t* row = bbData + z * blockRectW;
+						for (int x = xmin; x <= xmax; x += 2) {
+							if ((row[x] & CMoveMath::BLOCK_STRUCTURE) != 0) {
+								blocked = 1;
+								break;
+							}
+						}
+						if (blocked)
+							break;
+					}
+					initBlockedBuf[idx] = blocked;
+				}
+			}
+		}
+
+		CMoveMath::FillRectSpeedMods(*md, r, anyStructBlock ? initBlockedBuf.data() : nullptr, initSpeedModBuf.data());
+
+		#define NL QTPFS::NodeLayer
+		const float kSpeedSpan = (NL::MAX_SPEEDMOD_VALUE - NL::MIN_SPEEDMOD_VALUE);
+		const float kMaxSpeedVal = float(MaxSpeedModTypeValue());
+		const int maxClampX = mapDims.mapxm1 - md->xsizeh;
+		const int maxClampZ = mapDims.mapym1 - md->zsizeh;
+		unsigned int recIdx = 0;
+		for (unsigned int hmz = r.z1; hmz < r.z2; ++hmz) {
+			const unsigned int secZ = (hmz / NODE_CACHE_SECTOR_STRIDE) * (mapDims.mapx / NODE_CACHE_SECTOR_STRIDE);
+			const unsigned int inSecZ = (hmz % NODE_CACHE_SECTOR_STRIDE) * NODE_CACHE_SECTOR_STRIDE;
+			const int chmz = areaHasExitOnly ? std::clamp(int(hmz), md->zsizeh, maxClampZ) : 0;
+			for (unsigned int hmx = r.x1; hmx < r.x2; ++hmx, ++recIdx) {
+				float newAbsSpeedMod = 0.f;
+				if (!anyStructBlock || initBlockedBuf[recIdx] == 0) {
+					newAbsSpeedMod = std::clamp(initSpeedModBuf[recIdx], NL::MIN_SPEEDMOD_VALUE, NL::MAX_SPEEDMOD_VALUE);
+				}
+				const float newRelSpeedMod = std::clamp((newAbsSpeedMod - NL::MIN_SPEEDMOD_VALUE) / kSpeedSpan, 0.0f, 1.0f);
+				const SpeedBinType newSpeedModBin = GetSpeedModBin(newAbsSpeedMod, newRelSpeedMod);
+				numClosedSquares += int(newSpeedModBin == NL::NUM_SPEEDMOD_BINS);
+
+				curSpeedMods[recIdx] = newRelSpeedMod * kMaxSpeedVal;
+				curSpeedBins[recIdx] = newSpeedModBin;
+
+				const bool isExitOnlyZone = areaHasExitOnly
+					? md->IsInExitOnly(std::clamp(int(hmx), md->xsizeh, maxClampX), chmz)
+					: false;
+				MapSquareData curSquareState(newSpeedModBin, isExitOnlyZone);
+				auto& sec = mapSquareStatusCache[secZ + (hmx / NODE_CACHE_SECTOR_STRIDE)];
+				const unsigned int cacheIdx = (hmx % NODE_CACHE_SECTOR_STRIDE) + inSecZ;
+				if (curSquareState != sec[cacheIdx]) {
+					sec[cacheIdx] = curSquareState;
+					updateRequired = true;
+				}
+			}
+		}
+		#undef NL
+		return updateRequired;
+	}
 	if (!isInitialUpdate && !isSubmersible && blockRectW <= 64 && blockRectH <= 64 && rectArea <= 256) {
 		uint64_t rowMask[64] = {};
 		bool anyStructBlock = false;
