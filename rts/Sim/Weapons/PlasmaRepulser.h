@@ -16,6 +16,10 @@ public:
 	CPlasmaRepulser(CUnit* owner = nullptr, const WeaponDef* def = nullptr): CWeapon(owner, def) {}
 	~CPlasmaRepulser();
 
+#ifdef HEADLESS_FAST
+	bool IsPlasmaRepulser() const override final { return true; }
+#endif
+
 	void Init() override final;
 	void DependentDied(CObject* o) override final;
 	bool HaveFreeLineOfFire(const float3& srcPos, const float3& tgtPos, const SWeaponTarget& trg) const override final { return true; }

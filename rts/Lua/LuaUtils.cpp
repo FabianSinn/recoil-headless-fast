@@ -1540,16 +1540,16 @@ int LuaUtils::PushDebugTraceback(lua_State* L)
 		lua_getfield(L, -1, DEBUG_FUNC);
 		lua_remove(L, -2); // remove DEBUG_TABLE from stack
 
-		if (!lua_isfunction(L, -1)) {
-			return 0; // leave a stub on stack
+		if (lua_isfunction(L, -1)) {
+			return lua_gettop(L);
 		}
-	} else {
-		lua_pop(L, 1);
-		static const LuaHashString traceback("traceback");
-		if (!traceback.GetRegistryFunc(L)) {
-			lua_pushnil(L); // leave a stub on stack
-			return 0;
-		}
+	}
+
+	lua_pop(L, 1);
+	static const LuaHashString traceback("traceback");
+	if (!traceback.GetRegistryFunc(L)) {
+		lua_pushnil(L); // leave a stub on stack
+		return 0;
 	}
 
 	return lua_gettop(L);

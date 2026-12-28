@@ -33,6 +33,10 @@ public:
 	virtual ~CWeapon();
 	virtual void Init();
 
+#ifdef HEADLESS_FAST
+	virtual bool IsPlasmaRepulser() const { return false; }
+#endif
+
 	void SetWeaponNum(int num) { weaponNum = num; }
 	void DependentDied(CObject* o) override;
 	virtual void SlowUpdate();

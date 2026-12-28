@@ -5100,7 +5100,12 @@ int LuaSyncedRead::GetUnitShieldState(lua_State* L)
 	if (idx >= unit->weapons.size()) {
 		shield = static_cast<const CPlasmaRepulser*>(unit->shieldWeapon);
 	} else {
+#ifdef HEADLESS_FAST
+		const CWeapon* w = unit->weapons[idx];
+		shield = (w != nullptr && w->IsPlasmaRepulser()) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
+#else
 		shield = dynamic_cast<const CPlasmaRepulser*>(unit->weapons[idx]);
+#endif
 	}
 
 	if (shield == nullptr)

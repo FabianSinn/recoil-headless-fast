@@ -4785,7 +4785,7 @@ EXPORT(bool) skirmishAiCallback_Unit_Weapon_isShieldEnabled(int skirmishAIId, in
 	} else {
 #ifdef HEADLESS_FAST
 		const CWeapon* w = unit->weapons[weaponId];
-		shield = (w != nullptr && w->weaponDef->isShield) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
+		shield = (w != nullptr && w->IsPlasmaRepulser()) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
 #else
 		shield = dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId]);
 #endif
@@ -4810,7 +4810,7 @@ EXPORT(float) skirmishAiCallback_Unit_Weapon_getShieldPower(int skirmishAIId, in
 	} else {
 #ifdef HEADLESS_FAST
 		const CWeapon* w = unit->weapons[weaponId];
-		shield = (w != nullptr && w->weaponDef->isShield) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
+		shield = (w != nullptr && w->IsPlasmaRepulser()) ? static_cast<const CPlasmaRepulser*>(w) : nullptr;
 #else
 		shield = dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId]);
 #endif
