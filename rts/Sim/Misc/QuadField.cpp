@@ -122,17 +122,28 @@ void CQuadField::Kill()
 
 int2 CQuadField::WorldPosToQuadField(const float3 p) const
 {
+#ifdef HEADLESS_FAST
+	return int2(
+		std::clamp(int(p.x * invQuadSize.x), 0, numQuadsX - 1),
+		std::clamp(int(p.z * invQuadSize.y), 0, numQuadsZ - 1)
+	);
+#else
 	return int2(
 		std::clamp(int(p.x / quadSizeX), 0, numQuadsX - 1),
 		std::clamp(int(p.z / quadSizeZ), 0, numQuadsZ - 1)
 	);
+#endif
 }
 
 
 int CQuadField::WorldPosToQuadFieldIdx(const float3 p) const
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	return std::clamp(int(p.z * invQuadSize.y), 0, numQuadsZ - 1) * numQuadsX + std::clamp(int(p.x * invQuadSize.x), 0, numQuadsX - 1);
+#else
 	return std::clamp(int(p.z / quadSizeZ), 0, numQuadsZ - 1) * numQuadsX + std::clamp(int(p.x / quadSizeX), 0, numQuadsX - 1);
+#endif
 }
 
 
@@ -153,6 +164,27 @@ void CQuadField::GetQuads(QuadFieldQuery& qfq, float3 pos, float radius)
 	// qsx and qsz are always equal
 	const float maxSqLength = (radius + quadSizeX * 0.72f) * (radius + quadSizeZ * 0.72f);
 
+#ifdef HEADLESS_FAST
+	auto& quads = *qfq.quads;
+	const float halfX = quadSizeX * 0.5f;
+	const float halfZ = quadSizeZ * 0.5f;
+	const float px = pos.x;
+	const float pz = pos.z;
+
+	for (int z = min.y; z <= max.y; ++z) {
+		const float dz = pz - (z * quadSizeZ + halfZ);
+		const float dz2 = dz * dz;
+		if (dz2 >= maxSqLength)
+			continue;
+		const int zRow = z * numQuadsX;
+		for (int x = min.x; x <= max.x; ++x) {
+			const float dx = px - (x * quadSizeX + halfX);
+			if (dx * dx + dz2 < maxSqLength) {
+				quads.push_back(zRow + x);
+			}
+		}
+	}
+#else
 	for (int z = min.y; z <= max.y; ++z) {
 		for (int x = min.x; x <= max.x; ++x) {
 			assert(x < numQuadsX);
@@ -163,6 +195,7 @@ void CQuadField::GetQuads(QuadFieldQuery& qfq, float3 pos, float radius)
 			}
 		}
 	}
+#endif
 
 	return;
 }

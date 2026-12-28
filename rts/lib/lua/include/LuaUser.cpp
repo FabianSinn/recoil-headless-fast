@@ -255,26 +255,29 @@ void spring_lua_alloc_log_error(const luaContextData* lcd)
 void* spring_lua_alloc(void* ud, void* ptr, size_t osize, size_t nsize)
 {
 #ifdef HEADLESS_FAST
+	// Single-threaded headless Lua: avoid atomic RMW (ldadd) and smmalloc CAS overhead
+	// by routing directly to system malloc/realloc/free (mimalloc 3.2.8) while keeping
+	// exact byte accounting for MAX_ALLOC_BYTES and spring_lua_alloc_skip_gc().
 	luaContextData* lcd = static_cast<luaContextData*>(ud);
 	LuaMemPool* lmp = lcd->memPool;
 
+	const uint64_t curBytes = gLuaAllocState.allocedBytes.load(std::memory_order_relaxed);
 	if (nsize >= osize) {
 		const size_t delta = nsize - osize;
-		const uint64_t newTotal = gLuaAllocState.allocedBytes.fetch_add(delta, std::memory_order_relaxed) + delta;
+		const uint64_t newTotal = curBytes + delta;
 		if (delta > 0 && newTotal > SLuaAllocLimit::MAX_ALLOC_BYTES) {
-			gLuaAllocState.allocedBytes.fetch_sub(delta, std::memory_order_relaxed);
 			spring_lua_alloc_log_error(lcd);
 			return nullptr;
 		}
+		gLuaAllocState.allocedBytes.store(newTotal, std::memory_order_relaxed);
 	} else {
-		gLuaAllocState.allocedBytes.fetch_sub(osize - nsize, std::memory_order_relaxed);
+		gLuaAllocState.allocedBytes.store(curBytes - (osize - nsize), std::memory_order_relaxed);
 	}
 
 	if (nsize == 0) {
 		lmp->Free(ptr, osize);
 		return nullptr;
 	}
-
 	return lmp->Realloc(ptr, nsize, osize);
 #else
 	luaContextData* lcd = static_cast<luaContextData*>(ud);

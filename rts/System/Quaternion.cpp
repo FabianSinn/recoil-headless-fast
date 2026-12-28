@@ -49,6 +49,29 @@ CQuaternion CQuaternion::FromEulerYPR(const float3& angles)
 {
 	// CMatrix44f::RotateEulerYXZ defines it as (R=R(Z)*R(X)*R(Y))
 	// so R(r)*R(p)*R(y)
+#ifdef HEADLESS_FAST
+	const float ap = angles[CMatrix44f::ANGLE_P];
+	const float ay = angles[CMatrix44f::ANGLE_Y];
+	const float ar = angles[CMatrix44f::ANGLE_R];
+	const bool p0 = (ap == 0.0f);
+	const bool y0 = (ay == 0.0f);
+	const bool r0 = (ar == 0.0f);
+
+	if (p0 & r0) {
+		if (y0)
+			return CQuaternion{0.0f, 0.0f, 0.0f, 1.0f};
+		const float hy = ay * 0.5f;
+		return CQuaternion{0.0f, math::sin(hy), 0.0f, math::cos(hy)};
+	}
+	if (y0 & r0) {
+		const float hp = ap * 0.5f;
+		return CQuaternion{math::sin(hp), 0.0f, 0.0f, math::cos(hp)};
+	}
+	if (p0 & y0) {
+		const float hr = ar * 0.5f;
+		return CQuaternion{0.0f, 0.0f, math::sin(hr), math::cos(hr)};
+	}
+#endif
 
 	const float sp = math::sin(angles[CMatrix44f::ANGLE_P] * 0.5f);
 	const float cp = math::cos(angles[CMatrix44f::ANGLE_P] * 0.5f);

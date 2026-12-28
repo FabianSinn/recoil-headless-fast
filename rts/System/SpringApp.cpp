@@ -244,7 +244,12 @@ SpringApp::~SpringApp()
 bool SpringApp::Init()
 {
 	SpringMath::Init();
+#ifdef HEADLESS_FAST
+	// spring_lua_alloc routes directly to mimalloc; skip creating unused 128 MB smmalloc pools.
+	LuaMemPool::InitStatic(false);
+#else
 	LuaMemPool::InitStatic(configHandler->GetBool("UseLuaMemPools"));
+#endif
 
 	CGlobalRendering::InitStatic();
 	globalRendering->SetFullScreen(FLAGS_window, FLAGS_fullscreen);

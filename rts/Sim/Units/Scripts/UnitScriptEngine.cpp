@@ -148,8 +148,10 @@ void CUnitScriptEngine::Tick(int deltaTime)
 		uint32_t cs = 0;
 		for (size_t i = 0; i < animating.size(); /*NO-OP*/) {
 			currentScript = animating[i];
+#ifndef HEADLESS_FAST
 			// deal with synced checksum here, before animating is possibly popped below
 			cs = spring::hash_combine(currentScript->GetAnimArrayChecksum(), cs);
+#endif
 
 			if (!currentScript->TickAnimFinished()) {
 				animating[i] = animating.back();

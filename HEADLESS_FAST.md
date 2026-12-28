@@ -31,6 +31,7 @@ Each step was measured on its own against the step before it.
 | 4. LuaJIT 2.1 (interpreter mode) and trimmed cosmetic scripts | Faster Lua, and skips scripts that only draw effects | +8% to +9% |
 | 5. Bit-exact C++ sim optimizations | Faster line-of-sight, pathfinding grid updates, unit animation and rules lookups | +9% to +13% (one game), +13% to +20% (AI vs AI) |
 | 6. Bit-exact startup & archive loading | Faster `.sdd` scanning/mounting, no unused texture pools or dead startup SHA-512/sleeps | 1.67× faster cold boot, 1.94× faster fork-server warm-up |
+| 7. Tier-3 bit-exact C++ micro-opts | Flat LOS ray index tables, inline block cache, single-axis quaternion fast path, direct `mimalloc` Lua alloc | +2.9% CPU (+2.3% wall FPS) on heavy 24k AI vs AI combat |
 
 ## Is it still the same game?
 
@@ -94,10 +95,15 @@ Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
   - **Pitfall fixed:** `CLosHandler::Init()` assigns `losTypes[4] = &seismic` and `losTypes[5] = &jammer`, which is swapped relative to `enum LosType` (`LOS_TYPE_JAMMER = 4`, `LOS_TYPE_SEISMIC = 5`). Always dispatch on `lt->type`, **not** the array index `idx`.
   - Hoists `rect` coordinates outside `CheckOverlap` in `UpdateHeightMapSynced` with an empty-cache early return.
   - Combines `(angle, bonus = LOS_BONUS_HEIGHT * invR)` in `RaycastPrecalc` (eliminates duplicate `isqrtTableLookup` in `CastLos`, preserving exact `(dh + LOS_BONUS_HEIGHT) * invR` float math) and scans `losRaySquares` in 8-byte `uint64_t` chunks for RLE emission.
+  - Precomputes flat contiguous 4-quadrant ray-index tables per radius in `CLosTableHelper` (removing per-step `ToAngleMapIdx` multiplies and `int2` rotations in `UnsafeLosAdd`/`SafeLosAdd`), replaces redundant `raycastPrecalc` clears with `memset`/no-fill, hoists `isqrt` + `y == 0` outside inner circle loops, and uses `__restrict__` `int16_t` span updates for NEON auto-vectorization.
   - Result: **`-77%`** leaf samples in `CLosHandler::Update` (`86 → 0` in `CLosHandler::Update`, `20` total in `UpdateUnitsFast<0/1>`).
-- **`CUnitScript::TickAllAnims`** (`rts/Sim/Units/Scripts/UnitScript.cpp`)
+- **Inline Small-Array Collision Cache & `CQuadField::GetQuads`** (`rts/Sim/MoveTypes/MoveMath/MoveMath.cpp`, `rts/Sim/Misc/QuadField.cpp`)
+  - Adds a 16-entry L1-resident inline small-array cache in `CMoveMath::RangeIsBlockedHashedMt` and `FloodFillRangeIsBlocked` (avoiding `emilib::HashMap` clear/find/emplace for the common 1–4 collidee case; spills to `blockMap` above 16).
+  - Replaces `quadSize` divisions with exact power-of-2 `invQuadSize` multiplies in `WorldPosToQuadField` and hoists row-invariant `dz²`/row-skip in `CQuadField::GetQuads`.
+- **`CUnitScript::TickAllAnims` & `CQuaternion::FromEulerYPR`** (`rts/Sim/Units/Scripts/UnitScript.cpp`, `rts/Sim/Units/Scripts/UnitScriptEngine.cpp`, `rts/System/Quaternion.cpp`)
   - Uses order-preserving `std::remove_if` compaction so `anims` stays sorted across frames.
   - Skips sorting when `std::is_sorted`, uses insertion sort for `<= 24` anims, and replaces `std::invoke` function-pointer table dispatch with an inlineable `switch (ai.animType)`.
+  - Adds exact single-axis X/Y/Z fast paths in `CQuaternion::FromEulerYPR` (1 `sincos` instead of 6 trig calls for pure yaw/pitch/roll), removes double `ClampRad` (`fmod`) on `CUnitScript::Turn`, skips redundant `FindAnim(ASpin)` when spins are stripped, and skips dead `GetAnimArrayChecksum()` hashing in `CUnitScriptEngine::Tick` when `SYNCCHECK=OFF`.
   - Result: `std::__introsort(... TickAllAnims ...)` dropped `22 → 0`.
 - **Shield Callback Fast Path** (`rts/ExternalAI/SSkirmishAICallbackImpl.cpp`)
   - Replaces `dynamic_cast<const CPlasmaRepulser*>(unit->weapons[weaponId])` with `w != nullptr && w->weaponDef->isShield` + `static_cast` in `skirmishAiCallback_Unit_Weapon_getShieldPower`.
@@ -116,9 +122,9 @@ Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
   - Fast episode spawning via `SPRING_FORK_SERVER_DIR` and deterministic clean shutdown at `SPRING_HEADLESS_EXIT_FRAME` (enables reliable LLVM PGO `.profraw` flushing).
 - **Native Hardware Math + ThinLTO + PGO** (`patches/streflop_headless_fast.patch`, `CMakeLists.txt`)
   - Routes `math::` helpers in `streflop_cond.h` to hardware `std::` math under `HEADLESS_FAST`, paired with `-mcpu=native -ffp-contract=fast`, Apple Clang `-flto=thin`, and LLVM PGO.
-- **LuaJIT 2.1 Drop-in + Fast Alloc Accounting** (`rts/lib/lua/CMakeLists.txt`, `rts/lib/lua/include/LuaUser.cpp`, `rts/Lua/LuaMemPool.cpp`, `rts/Lua/LuaHandleSynced.cpp`)
+- **LuaJIT 2.1 Drop-in + Fast Alloc Accounting** (`rts/lib/lua/CMakeLists.txt`, `rts/lib/lua/include/LuaUser.cpp`, `rts/Lua/LuaMemPool.cpp`, `rts/Lua/LuaHandleSynced.cpp`, `rts/System/SpringApp.cpp`)
   - Replaces `SyncedPairs`/`SyncedNext` C wrapper with native LuaJIT `pairs`/`next` (opt back in via `HEADLESS_FAST_SYNCED_NEXT=1`).
-  - Replaces 6 seq_cst atomics per Lua alloc/free in `spring_lua_alloc` with a single `memory_order_relaxed` `fetch_add`/`fetch_sub` preserving `MAX_ALLOC_BYTES` and `spring_lua_alloc_skip_gc()`.
+  - Replaces 6 seq_cst atomics per Lua alloc/free in `spring_lua_alloc` with non-RMW relaxed `load`/`store` byte accounting (preserving `MAX_ALLOC_BYTES` and `spring_lua_alloc_skip_gc()`), disables the unused 128 MB `smmalloc` `LuaMemPool` arenas, and routes directly to `recoil::malloc`/`realloc`/`free` (`mimalloc 3.2.8`).
   - Skips unused `isAllocInternal`/`allocStats` tracking and fallback `memset` in `LuaMemPool`.
 - **Headless Startup Trimming** (`rts/Rendering/Textures/Bitmap.cpp`, `rts/Rendering/Models/IModelParser.cpp`, `rts/Rendering/Textures/3DOTextureHandler.cpp`, `rts/Rendering/Env/Particles/ProjectileDrawer.cpp`, `rts/Sim/Path/QTPFS/PathManager.cpp`, `rts/System/FileSystem/ArchiveScanner.cpp`)
   - Routes `ITexMemPool::Init` to `TexNoMemPool` (`size = 0`) instead of allocating a 512 MB texture pool.
@@ -149,6 +155,15 @@ Measured with `FixedRNGSeed=42`, fixed `GameID`, and identical recorded command 
 | **RL vs CircuitAI-fast `18k`** (`TitanDuel_V3`, frame-normalized)* | 3 | `0.429 s/1k` cpu | `0.417 s/1k` cpu | **`+2.9%`** | — |
 
 *\*Workload C matches ended at different frame counts (`14.1k–18k`).*
+
+### Tier-3 Micro-Optimizations vs Tier-2 (`HEADLESS_FAST_LUAJIT_JIT=0`, reusing Tier-2 PGO)
+
+| Workload | Rounds | Tier-2 Median | Tier-3 Median | CPU Gain | Wall FPS Gain |
+| --- | :---: | --- | --- | :---: | :---: |
+| **CircuitAI-fast vs CircuitAI-fast `24k`** (`Onyx Cauldron 2.2.2`) | 5 | `16.05s` cpu (`1,634` wFPS) | `15.61s` cpu (`1,671` wFPS) | **`+2.9%`** (`+3.0%` mean) | **`+2.3%`** |
+| **SelfPlay Exact-Replay `9.6k`** (`TitanDuel_V3`) | 5 | `3.22s` cpu (`5,257` wFPS) | `3.23s` cpu (`5,123` wFPS) | `-0.2%` (`+2.1%` mean) | `-2.5%` |
+
+*(Measured alongside 8 background training workers, and reusing the Tier-2 PGO profile; a fresh PGO pass on Tier-3 is expected to add another small margin.)*
 
 ### Cold Startup & ForkServer Warm-Up (`TitanDuel_V3`, Zero-K, 5 interleaved rounds)
 

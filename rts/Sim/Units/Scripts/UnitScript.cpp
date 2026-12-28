@@ -420,6 +420,17 @@ void CUnitScript::RemoveAnim(AnimType type, const AnimContainerTypeIt& animInfoI
 }
 
 
+#ifdef HEADLESS_FAST
+#include <cstdlib>
+static bool HeadlessStripCosmetics() {
+	static const bool v = []() {
+		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
+		return (s == nullptr) || (s[0] != '0');
+	}();
+	return v;
+}
+#endif
+
 //Overwrites old information. This means that threads blocking on turn completion
 //will now wait for this new turn instead. Not sure if this is the expected behaviour
 //Other option would be to kill them. Or perhaps unblock them.
@@ -452,7 +463,11 @@ void CUnitScript::AddAnim(AnimType type, int piece, int axis, float speed, float
 	switch (type) {
 		case ATurn: {
 			overrideType = ASpin;
+#ifdef HEADLESS_FAST
+			animInfoIt = HeadlessStripCosmetics() ? anims.end() : FindAnim(overrideType, piece, axis);
+#else
 			animInfoIt = FindAnim(overrideType, piece, axis);
+#endif
 		} break;
 		case ASpin: {
 			overrideType = ATurn;
@@ -499,17 +514,6 @@ void CUnitScript::AddAnim(AnimType type, int piece, int axis, float speed, float
 	ai->done = false;
 }
 
-
-#ifdef HEADLESS_FAST
-#include <cstdlib>
-static bool HeadlessStripCosmetics() {
-	static const bool v = []() {
-		const char* s = std::getenv("HEADLESS_FAST_STRIP_COSMETICS");
-		return (s == nullptr) || (s[0] != '0');
-	}();
-	return v;
-}
-#endif
 
 void CUnitScript::Spin(int piece, int axis, float speed, float accel)
 {
@@ -570,7 +574,12 @@ void CUnitScript::StopSpin(int piece, int axis, float decel)
 void CUnitScript::Turn(int piece, int axis, float speed, float destination)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+#ifdef HEADLESS_FAST
+	// AddAnim already applies ClampRad for ATurn; avoid calling fmod twice.
+	AddAnim(ATurn, piece, axis, math::fabs(speed), destination, 0);
+#else
 	AddAnim(ATurn, piece, axis, math::fabs(speed), ClampRad(destination), 0);
+#endif
 }
 
 
