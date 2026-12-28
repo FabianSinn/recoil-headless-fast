@@ -7,7 +7,6 @@
 
 #include "LuaMemPool.h"
 #include "System/MainDefines.h"
-#include "System/MemoryOverride.hpp"
 #include "System/SafeUtil.h"
 #include "System/Log/ILog.h"
 #include "System/Threading/SpringThreading.h"
@@ -111,7 +110,7 @@ void* LuaMemPool::Alloc(size_t size)
 	RECOIL_DETAILED_TRACY_ZONE;
 #ifdef HEADLESS_FAST
 	if (!LuaMemPool::enabled)
-		return recoil::malloc(size);
+		return ::operator new(size);
 
 	return luaMemPoolImpl->allocMem(size);
 #else
@@ -164,8 +163,14 @@ void* LuaMemPool::Realloc(void* ptr, size_t nsize, size_t osize)
 		return Alloc(nsize);
 
 #ifdef HEADLESS_FAST
-	if (!LuaMemPool::enabled)
-		return recoil::realloc(ptr, nsize);
+	if (!LuaMemPool::enabled) {
+		void* newPtr = ::operator new(nsize);
+		if (newPtr == nullptr)
+			return nullptr;
+		std::memcpy(newPtr, ptr, std::min(nsize, osize));
+		::operator delete(ptr);
+		return newPtr;
+	}
 
 	return luaMemPoolImpl->reAllocMem(ptr, nsize);
 #else
@@ -222,11 +227,7 @@ void LuaMemPool::Free(void* ptr, size_t size)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
 	if (!LuaMemPool::enabled) {
-#ifdef HEADLESS_FAST
-		recoil::free(ptr);
-#else
 		::operator delete(ptr);
-#endif
 		return;
 	}
 

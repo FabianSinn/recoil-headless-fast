@@ -395,24 +395,6 @@ CMoveMath::BlockType CMoveMath::RangeIsBlockedMt(int xmin, int xmax, int zmin, i
 
 static std::array<spring::unordered_map<CSolidObject*, CMoveMath::BlockType>, ThreadPool::MAX_THREADS> blockMaps;
 static std::array<int, ThreadPool::MAX_THREADS> lastTempNums;
-#ifdef HEADLESS_FAST
-struct SmallBlockCache {
-	static constexpr int MAX_INLINE = 16;
-	CSolidObject* objs[MAX_INLINE];
-	CMoveMath::BlockType types[MAX_INLINE];
-	int count = 0;
-	bool overflow = false;
-
-	inline void Reset(spring::unordered_map<CSolidObject*, CMoveMath::BlockType>& fallback) {
-		count = 0;
-		if (overflow) {
-			fallback.clear();
-			overflow = false;
-		}
-	}
-};
-static std::array<SmallBlockCache, ThreadPool::MAX_THREADS> smallBlockCaches;
-#endif
 
 // Called by GeneralMoveSystem::Init()
 void CMoveMath::InitRangeIsBlockedHashes() {
@@ -422,12 +404,6 @@ void CMoveMath::InitRangeIsBlockedHashes() {
 	for (auto& lastTempNum : lastTempNums) {
 		lastTempNum = -1;
 	}
-#ifdef HEADLESS_FAST
-	for (auto& sc : smallBlockCaches) {
-		sc.count = 0;
-		sc.overflow = false;
-	}
-#endif
 }
 
 CMoveMath::BlockType CMoveMath::RangeIsBlockedHashedMt(int xmin, int xmax, int zmin, int zmax, const MoveTypes::CheckCollisionQuery* collider, int tempNum, int thread)
@@ -438,67 +414,6 @@ CMoveMath::BlockType CMoveMath::RangeIsBlockedHashedMt(int xmin, int xmax, int z
 	spring::unordered_map<CSolidObject*, CMoveMath::BlockType>& blockMap = blockMaps[thread];
 	int& lastTempNum = lastTempNums[thread];
 
-#ifdef HEADLESS_FAST
-	SmallBlockCache& sc = smallBlockCaches[thread];
-	if (lastTempNum != tempNum) {
-		sc.Reset(blockMap);
-		lastTempNum = tempNum;
-	}
-
-	// footprints are point-symmetric around <xSquare, zSquare>
-	for (int z = zmin; z <= zmax; z += FOOTPRINT_ZSTEP) {
-		const int zOffset = z * mapDims.mapx;
-
-		for (int x = xmin; x <= xmax; x += FOOTPRINT_XSTEP) {
-			const CGroundBlockingObjectMap::BlockingMapCell& cell = groundBlockingObjectMap.GetCellUnsafeConst(zOffset + x);
-
-			for (size_t i = 0, n = cell.size(); i < n; i++) {
-				CSolidObject* collidee = cell[i];
-				BlockType bt;
-
-				if (!sc.overflow) {
-					int found = -1;
-					for (int k = 0; k < sc.count; ++k) {
-						if (sc.objs[k] == collidee) {
-							found = k;
-							break;
-						}
-					}
-					if (found >= 0) {
-						bt = sc.types[found];
-					} else {
-						bt = ObjectBlockType(collidee, collider);
-						if (sc.count < SmallBlockCache::MAX_INLINE) {
-							sc.objs[sc.count] = collidee;
-							sc.types[sc.count] = bt;
-							++sc.count;
-						} else {
-							sc.overflow = true;
-							for (int k = 0; k < sc.count; ++k)
-								blockMap.emplace(sc.objs[k], sc.types[k]);
-							blockMap.emplace(collidee, bt);
-						}
-					}
-				} else {
-					auto blockMapResult = blockMap.find(collidee);
-					if (blockMapResult == blockMap.end()) {
-						blockMapResult = blockMap.emplace(collidee, ObjectBlockType(collidee, collider)).first;
-					}
-					bt = blockMapResult->second;
-				}
-
-				ret |= bt;
-
-				if ((ret & BLOCK_STRUCTURE) == 0)
-					continue;
-
-				return ret;
-			}
-		}
-	}
-
-	return ret;
-#else
 	if (lastTempNum != tempNum){
 		blockMap.clear();
 		lastTempNum = tempNum;
@@ -530,21 +445,18 @@ CMoveMath::BlockType CMoveMath::RangeIsBlockedHashedMt(int xmin, int xmax, int z
 	}
 
 	return ret;
-#endif
 }
 
 void CMoveMath::FloodFillRangeIsBlocked(const MoveDef& moveDef, const CSolidObject* collider, const SRectangle& areaToSample, std::vector<std::uint8_t>& results, int thread)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
 	spring::unordered_map<CSolidObject*, CMoveMath::BlockType>& blockMap = blockMaps[thread];
+	blockMap.clear();
+
 #ifdef HEADLESS_FAST
-	SmallBlockCache& sc = smallBlockCaches[thread];
-	sc.Reset(blockMap);
-	lastTempNums[thread] = -1;
 	results.resize(areaToSample.GetArea());
 	std::uint8_t* out = results.data();
 #else
-	blockMap.clear();
 	results.clear();
 	results.reserve(areaToSample.GetArea());
 #endif
@@ -562,47 +474,13 @@ void CMoveMath::FloodFillRangeIsBlocked(const MoveDef& moveDef, const CSolidObje
 
 			for (size_t i = 0, n = cell.size(); i < n; i++) {
 				CSolidObject* collidee = cell[i];
-#ifdef HEADLESS_FAST
-				BlockType bt;
-				if (!sc.overflow) {
-					int found = -1;
-					for (int k = 0; k < sc.count; ++k) {
-						if (sc.objs[k] == collidee) {
-							found = k;
-							break;
-						}
-					}
-					if (found >= 0) {
-						bt = sc.types[found];
-					} else {
-						bt = ObjectBlockType(collidee, &colliderInfo);
-						if (sc.count < SmallBlockCache::MAX_INLINE) {
-							sc.objs[sc.count] = collidee;
-							sc.types[sc.count] = bt;
-							++sc.count;
-						} else {
-							sc.overflow = true;
-							for (int k = 0; k < sc.count; ++k)
-								blockMap.emplace(sc.objs[k], sc.types[k]);
-							blockMap.emplace(collidee, bt);
-						}
-					}
-				} else {
-					auto blockMapResult = blockMap.find(collidee);
-					if (blockMapResult == blockMap.end()) {
-						blockMapResult = blockMap.emplace(collidee, ObjectBlockType(collidee, &colliderInfo)).first;
-					}
-					bt = blockMapResult->second;
-				}
-				ret |= bt;
-#else
+
 				auto blockMapResult = blockMap.find(collidee);
 				if (blockMapResult == blockMap.end()) {
 					blockMapResult = blockMap.emplace(collidee, ObjectBlockType(collidee, &colliderInfo)).first;
 				}
 
 				ret |= blockMapResult->second;
-#endif
 
 				if ((ret & BLOCK_STRUCTURE) != 0)
 					break;
