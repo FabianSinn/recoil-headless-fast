@@ -3744,7 +3744,11 @@ int LuaSyncedRead::GetUnitStates(lua_State* L)
 		return 0;
 
 	const AMoveType* mt = unit->moveType; // never null
+#ifdef HEADLESS_FAST
+	const CMobileCAI* mCAI = (unit->commandAI != nullptr && unit->commandAI->IsMobileCAI()) ? static_cast<const CMobileCAI*>(unit->commandAI) : nullptr;
+#else
 	const CMobileCAI* mCAI = dynamic_cast<const CMobileCAI*>(unit->commandAI);
+#endif
 
 	const bool retTable = luaL_optboolean(L, 2,     true); // return state as table?
 	const bool binState = luaL_optboolean(L, 3, retTable); // include binary state? (activated, etc)
@@ -3768,13 +3772,23 @@ int LuaSyncedRead::GetUnitStates(lua_State* L)
 			const CHoverAirMoveType* hAMT = nullptr;
 			const CStrafeAirMoveType* sAMT = nullptr;
 
+#ifdef HEADLESS_FAST
+			if (mt->IsHoverAirMoveType()) {
+				hAMT = static_cast<const CHoverAirMoveType*>(mt);
+#else
 			if ((hAMT = dynamic_cast<const CHoverAirMoveType*>(mt)) != nullptr) {
+#endif
 				lua_pushboolean(L, hAMT->autoLand);
 				lua_pushboolean(L, false);
 				return (3 + (binState * 4) + 2);
 			}
 
+#ifdef HEADLESS_FAST
+			if (mt->IsStrafeAirMoveType()) {
+				sAMT = static_cast<const CStrafeAirMoveType*>(mt);
+#else
 			if ((sAMT = dynamic_cast<const CStrafeAirMoveType*>(mt)) != nullptr) {
+#endif
 				lua_pushboolean(L, sAMT->autoLand);
 				lua_pushboolean(L, sAMT->loopbackAttack);
 				return (3 + (binState * 4) + 2);
@@ -3805,13 +3819,23 @@ int LuaSyncedRead::GetUnitStates(lua_State* L)
 			const CHoverAirMoveType* hAMT = nullptr;
 			const CStrafeAirMoveType* sAMT = nullptr;
 
+#ifdef HEADLESS_FAST
+			if (mt->IsHoverAirMoveType()) {
+				hAMT = static_cast<const CHoverAirMoveType*>(mt);
+#else
 			if ((hAMT = dynamic_cast<const CHoverAirMoveType*>(mt)) != nullptr) {
+#endif
 				LuaPushNamedBool(L, "autoland",       hAMT->autoLand);
 				LuaPushNamedBool(L, "loopbackattack", false);
 				return 1;
 			}
 
+#ifdef HEADLESS_FAST
+			if (mt->IsStrafeAirMoveType()) {
+				sAMT = static_cast<const CStrafeAirMoveType*>(mt);
+#else
 			if ((sAMT = dynamic_cast<const CStrafeAirMoveType*>(mt)) != nullptr) {
+#endif
 				LuaPushNamedBool(L, "autoland",       sAMT->autoLand);
 				LuaPushNamedBool(L, "loopbackattack", sAMT->loopbackAttack);
 				return 1;
@@ -4656,14 +4680,22 @@ int LuaSyncedRead::GetUnitIsBuilding(lua_State* L)
 	if (unit == nullptr)
 		return 0;
 
+#ifdef HEADLESS_FAST
+	const CBuilder* builder = unit->IsBuilder() ? static_cast<const CBuilder*>(unit) : nullptr;
+#else
 	const CBuilder* builder = dynamic_cast<const CBuilder*>(unit);
+#endif
 
 	if (builder != nullptr && builder->curBuild) {
 		lua_pushnumber(L, builder->curBuild->id);
 		return 1;
 	}
 
+#ifdef HEADLESS_FAST
+	const CFactory* factory = unit->IsFactory() ? static_cast<const CFactory*>(unit) : nullptr;
+#else
 	const CFactory* factory = dynamic_cast<const CFactory*>(unit);
+#endif
 
 	if (factory != nullptr && factory->curBuild) {
 		lua_pushnumber(L, factory->curBuild->id);

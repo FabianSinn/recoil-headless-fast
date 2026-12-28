@@ -36,6 +36,11 @@ public:
 
 	virtual ~CWorldObject() {}
 
+#ifdef HEADLESS_FAST
+	virtual bool IsSolidObject() const { return false; }
+	virtual bool IsWeaponProjectile() const { return false; }
+#endif
+
 	// NOTE: used only by projectiles, SolidObject's override this!
 	virtual float GetDrawRadius() const { return drawRadius; }
 	virtual void  SetDrawRadius(float r) { drawRadius = r; }

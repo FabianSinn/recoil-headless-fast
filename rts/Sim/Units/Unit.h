@@ -81,6 +81,11 @@ public:
 
 	const SolidObjectDef* GetDef() const override { return ((const SolidObjectDef*) unitDef); }
 
+#ifdef HEADLESS_FAST
+	virtual bool IsBuilder() const { return false; }
+	virtual bool IsFactory() const { return false; }
+#endif
+
 	void DoDamage(const DamageArray& damages, const float3& impulse, CUnit* attacker, int weaponDefID, int projectileID) override;
 	virtual void DoWaterDamage();
 	virtual void FinishedBuilding(bool postInit);

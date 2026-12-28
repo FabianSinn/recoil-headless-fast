@@ -29,6 +29,10 @@ public:
 public:
 	CR_DECLARE(CBuilder)
 
+#ifdef HEADLESS_FAST
+	bool IsBuilder() const override { return true; }
+#endif
+
 	CBuilder();
 
 	void Update();

@@ -13,6 +13,10 @@ class CHoverAirMoveType: public AAirMoveType
 public:
 	CHoverAirMoveType(CUnit* owner);
 
+#ifdef HEADLESS_FAST
+	bool IsHoverAirMoveType() const override { return true; }
+#endif
+
 	void* GetPreallocContainer() { return owner; }  // creg
 
 	// MoveType interface

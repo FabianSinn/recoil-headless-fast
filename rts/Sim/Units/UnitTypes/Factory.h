@@ -17,6 +17,10 @@ class CFactory : public CBuilding
 public:
 	CR_DECLARE(CFactory)
 
+#ifdef HEADLESS_FAST
+	bool IsFactory() const override { return true; }
+#endif
+
 	CFactory();
 
 	void StartBuild(const UnitDef* buildeeDef);

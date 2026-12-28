@@ -300,7 +300,11 @@ void CLuaUnitScript::HandleFreed(CLuaHandle* handle)
 	RECOIL_DETAILED_TRACY_ZONE;
 	for (CUnit* u: unitHandler.GetActiveUnits()) {
 		CUnitScript* script = u->script;
+#ifdef HEADLESS_FAST
+		CLuaUnitScript* luaScript = (script != nullptr && script->IsLuaUnitScript()) ? static_cast<CLuaUnitScript*>(script) : nullptr;
+#else
 		CLuaUnitScript* luaScript = dynamic_cast<CLuaUnitScript*>(script);
+#endif
 
 		// kill only the Lua scripts running in this handle
 		if (luaScript == nullptr)
@@ -1202,7 +1206,11 @@ int CLuaUnitScript::UpdateCallIn(lua_State* L)
 	if (unit == nullptr)
 		return 0;
 
+#ifdef HEADLESS_FAST
+	CLuaUnitScript* script = (unit->script != nullptr && unit->script->IsLuaUnitScript()) ? static_cast<CLuaUnitScript*>(unit->script) : nullptr;
+#else
 	CLuaUnitScript* script = dynamic_cast<CLuaUnitScript*>(unit->script);
+#endif
 
 	if (script == nullptr)
 		luaL_error(L, "%s(): not a Lua unit script", __func__);
@@ -1815,7 +1823,11 @@ int CLuaUnitScript::WaitForAnimation(lua_State* L, const char* caller, AnimType 
 	if (activeScript == nullptr)
 		return 0;
 
+#ifdef HEADLESS_FAST
+	CLuaUnitScript* script = activeScript->IsLuaUnitScript() ? static_cast<CLuaUnitScript*>(activeScript) : nullptr;
+#else
 	CLuaUnitScript* script = dynamic_cast<CLuaUnitScript*>(activeScript);
+#endif
 
 	if (script == nullptr)
 		luaL_error(L, "%s(): not a Lua unit script", caller);
@@ -1892,7 +1904,11 @@ int CLuaUnitScript::SetDeathScriptFinished(lua_State* L)
 	if (activeUnit == nullptr || activeScript == nullptr)
 		return 0;
 
+#ifdef HEADLESS_FAST
+	CLuaUnitScript* script = activeScript->IsLuaUnitScript() ? static_cast<CLuaUnitScript*>(activeScript) : nullptr;
+#else
 	CLuaUnitScript* script = dynamic_cast<CLuaUnitScript*>(activeScript);
+#endif
 
 	if (script == nullptr || !script->inKilled)
 		luaL_error(L, "%s(): not a Lua unit script or 'Killed' not called", __func__);

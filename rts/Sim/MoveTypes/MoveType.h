@@ -62,6 +62,11 @@ public:
 	virtual bool IsPushResistant() const { return false; }
 	virtual bool IsPushResitanceBlockActive() const { return false; }
 
+#ifdef HEADLESS_FAST
+	virtual bool IsHoverAirMoveType() const { return false; }
+	virtual bool IsStrafeAirMoveType() const { return false; }
+#endif
+
 	bool UseHeading(      ) const { return (useHeading    ); }
 	bool UseHeading(bool b)       { return (useHeading = b); }
 

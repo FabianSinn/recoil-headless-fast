@@ -546,10 +546,19 @@ int LuaUtils::IsEngineMinVersion(lua_State* L)
 	const int minMinorVer = luaL_optint(L, 2, 0);
 	const int minCommits  = luaL_optint(L, 3, 0);
 
+#ifdef HEADLESS_FAST
+	static const std::tuple<int, int, int> engineVer{
+		StringToInt(SpringVersion::GetMajor()),
+		StringToInt(SpringVersion::GetMinor()),
+		StringToInt(SpringVersion::GetCommits())
+	};
+	lua_pushboolean(L, engineVer >= std::tie(minMajorVer, minMinorVer, minCommits));
+#else
 	lua_pushboolean(L,
 		std::tuple(StringToInt(SpringVersion::GetMajor()), StringToInt(SpringVersion::GetMinor()), StringToInt(SpringVersion::GetCommits())) >=
 		std::tie(minMajorVer, minMinorVer, minCommits)
 	);
+#endif
 	return 1;
 }
 

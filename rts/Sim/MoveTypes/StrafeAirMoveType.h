@@ -24,6 +24,10 @@ public:
 
 	CStrafeAirMoveType(CUnit* owner);
 
+#ifdef HEADLESS_FAST
+	bool IsStrafeAirMoveType() const override { return true; }
+#endif
+
 	void* GetPreallocContainer() { return owner; }  // creg
 
 	bool Update() override;

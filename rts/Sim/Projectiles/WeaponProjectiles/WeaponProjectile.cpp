@@ -122,6 +122,19 @@ CWeaponProjectile::CWeaponProjectile(const ProjectileParams& params)
 		CSolidObject* so = nullptr;
 		CWeaponProjectile* po = nullptr;
 
+#ifdef HEADLESS_FAST
+		if (target != nullptr) {
+			if (target->IsSolidObject()) {
+				so = static_cast<CSolidObject*>(target);
+				AddDeathDependence(so, DEPENDENCE_WEAPONTARGET);
+			}
+			if (target->IsWeaponProjectile()) {
+				po = static_cast<CWeaponProjectile*>(target);
+				po->SetBeingIntercepted(po->IsBeingIntercepted() || weaponDef->interceptSolo);
+				AddDeathDependence(po, DEPENDENCE_INTERCEPTTARGET);
+			}
+		}
+#else
 		if ((so = dynamic_cast<CSolidObject*>(target)) != nullptr)
 			AddDeathDependence(so, DEPENDENCE_WEAPONTARGET);
 
@@ -129,6 +142,7 @@ CWeaponProjectile::CWeaponProjectile(const ProjectileParams& params)
 			po->SetBeingIntercepted(po->IsBeingIntercepted() || weaponDef->interceptSolo);
 			AddDeathDependence(po, DEPENDENCE_INTERCEPTTARGET);
 		}
+#endif
 	}
 
 	if (params.model != nullptr) {
@@ -303,7 +317,11 @@ void CWeaponProjectile::UpdateInterception()
 	if (target == nullptr)
 		return;
 
+#ifdef HEADLESS_FAST
+	CWeaponProjectile* po = target->IsWeaponProjectile() ? static_cast<CWeaponProjectile*>(target) : nullptr;
+#else
 	CWeaponProjectile* po = dynamic_cast<CWeaponProjectile*>(target);
+#endif
 
 	if (po == nullptr)
 		return;

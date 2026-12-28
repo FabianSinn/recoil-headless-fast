@@ -136,6 +136,9 @@ public:
 	void AnimFinished(AnimType type, int piece, int axis) override;
 
 public:
+#ifdef HEADLESS_FAST
+	bool IsLuaUnitScript() const override { return true; }
+#endif
 	static void HandleFreed(CLuaHandle* handle);
 	static bool PushEntries(lua_State* L);
 

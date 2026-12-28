@@ -25,6 +25,11 @@ public:
 	CCommandAI();
 	virtual ~CCommandAI();
 
+#ifdef HEADLESS_FAST
+	virtual bool IsMobileCAI() const { return false; }
+	virtual bool IsFactoryCAI() const { return false; }
+#endif
+
 	void* GetPreallocContainer() { return owner; }  // creg
 
 	void DependentDied(CObject* o);

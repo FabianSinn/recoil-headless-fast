@@ -21,6 +21,10 @@ public:
 	CFactoryCAI(CUnit* owner);
 	CFactoryCAI();
 
+#ifdef HEADLESS_FAST
+	bool IsFactoryCAI() const override { return true; }
+#endif
+
 	int GetDefaultCmd(const CUnit* pointed, const CFeature* feature);
 	void SlowUpdate();
 

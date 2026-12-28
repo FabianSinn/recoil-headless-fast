@@ -4324,7 +4324,11 @@ void CLuaHandle::CollectGarbage(bool forced)
 	const spring_time   endTime = startTime + spring_msecs(gcLoopRunTime);
 
 	// perform GC cycles until time runs out or iteration-limit is reached
+#ifdef HEADLESS_FAST
+	while (forced || (gcItersInBatch < D.gcCtrl.itersPerBatch && (((gcItersInBatch & 3) != 0) || spring_gettime() < endTime))) {
+#else
 	while (forced || (gcItersInBatch < D.gcCtrl.itersPerBatch && spring_gettime() < endTime)) {
+#endif
 		gcItersInBatch++;
 
 		if (!lua_gc(L_GC, LUA_GCSTEP, gcStepsPerIter))

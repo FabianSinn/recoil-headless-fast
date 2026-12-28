@@ -73,6 +73,10 @@ public:
 	bool HasScheduledBounce() const { return bounced; }
 	bool TraveledRange() const { return ((pos - startPos).SqLength() > (myrange * myrange)); }
 
+#ifdef HEADLESS_FAST
+	bool IsWeaponProjectile() const override { return true; }
+#endif
+
 	const DynDamageArray* damages;
 
 protected:

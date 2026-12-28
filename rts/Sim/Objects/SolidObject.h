@@ -57,6 +57,9 @@ class CSolidObject: public CWorldObject {
 public:
 	CR_DECLARE_DERIVED(CSolidObject)
 
+#ifdef HEADLESS_FAST
+	bool IsSolidObject() const override { return true; }
+#endif
 
 	virtual const SolidObjectDef* GetDef() const { return nullptr; };
 

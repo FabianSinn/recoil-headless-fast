@@ -133,6 +133,11 @@ Everything is behind `#ifdef HEADLESS_FAST`, so a normal build is unaffected.
     - **DO NOT skip `lups_shield.lua`**: it sets `shieldHitFrame`, which `unit_shield_charge.lua` reads for gameplay shield recharge delay.
     - **Skipping `terrain_texture_handler.lua` requires stubs**: `unit_terraform.lua` calls `GG.TerrainTexture.UpdateAll` and `GG.Terrain_Texture_changeBlockList` without nil-guards, so `ApplyHeadlessStripCosmetics` installs no-op stubs.
     - **`endgame_graphs.lua`** is safe to skip for headless RL (`unit_mex_overdrive.lua` nil-guards `GG.EndgameGraphs`) and prevents `team->modParams` from growing with hundreds of stats-history entries.
+- **Fast Synced/Unsynced Dispatch & Lua↔C Overhead Reduction** (`rts/Lua/LuaHandleSynced.cpp`, `rts/Lua/LuaUtils.cpp`, `rts/Lua/LuaHandle.cpp`, `rts/Sim/**`, `rts/Lua/LuaSyncedRead.cpp`)
+  - `ApplyHeadlessFastDispatch` (controlled by `HEADLESS_FAST_FAST_DISPATCH`, default on; set `0` to disable) flattens `gadget.ghInfo` `__index` proxy metatables to plain tables and replaces hot `gadgetHandler` dispatchers (`GameFrame`, `AllowCommand`, `CommandFallback`, `AllowUnitBuildStep`, `AllowUnitCreation`, `AllowUnitTransfer`, `AllowWeaponTarget`, `AllowWeaponTargetCheck`, `AllowWeaponInterceptTarget`, `UnitCreated`/`UnitFinished`, `UnitDestroyed`, `UnitIdle`, `UnitCmdDone`, `UnitCommand`, `ProjectileCreated`, `ProjectileDestroyed`, `ShieldPreDamaged`, `UnitPreDamaged`, `UnitDamaged`) with `tracy`-free reverse numeric loops.
+  - Statically caches `SpringVersion` in `LuaUtils::IsEngineMinVersion` instead of re-parsing version strings on every call, and skips the redundant `104.0.1431` check inside `AllowCommand`.
+  - Batches `spring_gettime()` deadline checks every 4 GC step iterations inside `CLuaHandle::CollectGarbage`.
+  - Replaces hot `dynamic_cast` RTTI walks in `LuaUnitScript`, `WeaponProjectile`, and `LuaSyncedRead` with lightweight O(1) virtual type predicates (`IsLuaUnitScript`, `IsSolidObject`, `IsWeaponProjectile`, `IsBuilder`, `IsFactory`, `IsMobileCAI`, `IsFactoryCAI`, `IsHoverAirMoveType`, `IsStrafeAirMoveType`).
 
 ---
 
@@ -149,6 +154,16 @@ Measured with `FixedRNGSeed=42`, fixed `GameID`, and identical recorded command 
 | **RL vs CircuitAI-fast `18k`** (`TitanDuel_V3`, frame-normalized)* | 3 | `0.429 s/1k` cpu | `0.417 s/1k` cpu | **`+2.9%`** | — |
 
 *\*Workload C matches ended at different frame counts (`14.1k–18k`).*
+
+### Dispatch + RTTI + GC Pass vs Tier-2 (`HEADLESS_FAST_LUAJIT_JIT=0`, 5 sequential AB/BA pairs)
+
+| Workload | Pairs | Tier-2 Median | New Median | CPU Gain | Wall FPS Gain |
+| --- | :---: | --- | --- | :---: | :---: |
+| **SelfPlay Exact-Replay `20.2k`** (`TitanDuel_V3`, midgame combat) | 5 | `8.72s` cpu (`1,700` wFPS) | `8.25s` cpu (`1,815` wFPS) | **`+5.7%` raw (`+8.1%` paired)** | **`+6.3%` paired** |
+| **CircuitAI-fast vs CircuitAI-fast `24k`** (`Onyx Cauldron 2.2.2`) | 5 | `11.18s` cpu (`1,226` wFPS) | `11.30s` cpu (`1,411` wFPS) | **`+8.3%` paired** | **`+16.1%` paired** |
+| **SelfPlay Exact-Replay `9.6k`** (`TitanDuel_V3`, opening macro) | 5 | `4.62s` cpu (`1,534` wFPS) | `4.56s` cpu (`1,802` wFPS) | **`+0.02%` paired** | **`+10.1%` paired** |
+
+*(Early macro openings see minimal gain because command/combat gadget call-ins are still sparse; mid/late combat sees +6% to +8% lower simulation CPU.)*
 
 ### Cold Startup & ForkServer Warm-Up (`TitanDuel_V3`, Zero-K, 5 interleaved rounds)
 
@@ -260,6 +275,7 @@ ninja -C build-tier2 -j4 spring-headless
 | --- | :---: | --- |
 | `HEADLESS_FAST_LUAJIT_JIT` | `0` | `0` = ARM64 interpreter (recommended, faster); `1` = enable JIT trace compiler. |
 | `HEADLESS_FAST_STRIP_COSMETICS` | `1` | `1` = skip verified-safe cosmetic/telemetry gadgets + stub `TerrainTexture`; `0` = load all gadgets. |
+| `HEADLESS_FAST_FAST_DISPATCH` | `1` | `1` = flatten `gadget.ghInfo` proxies and bypass `tracy`/`r_ipairs`/`IsEngineMinVersion` overhead in hot `gadgetHandler` dispatchers; `0` = stock `gadgets.lua` dispatchers. |
 | `HEADLESS_FAST_SYNCED_NEXT` | `0` | `1` = re-enable Recoil's `SyncedPairs`/`SyncedNext` key-type warning wrapper. |
 | `SPRING_HEADLESS_EXIT_FRAME` | `0` | Cleanly sets `globalQuit = true` at the given frame (useful for PGO/benchmarks). |
 | `SPRING_FORK_SERVER_DIR` | unset | Enables `ForkServer` fast-reset IPC mode when set. |
